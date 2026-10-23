@@ -1,0 +1,248 @@
+---
+name: test-coverage-analyzer
+description: Analyze test coverage across codebases, diagnose untested functions, branches, and failure modes, and propose structured testing schemas including happy path, integration, and edge cases.
+---
+
+# Test Coverage & Testing Schema Analyzer
+
+This skill guides the agent in systematically diagnosing test coverage gaps, unexercised decision branches, missing error handling paths, and absent edge cases across Python codebases, and architecting robust, structured testing schemas.
+
+The core objective is to move beyond superficial **line-coverage vanity metrics** to achieve **deep behavioral specification, branch completeness, edge-case resilience, and descriptive, self-documenting test suites**.
+
+---
+
+## The Testing Philosophy
+
+1. **Multi-Dimensional Coverage Over Line Vanity**: Line coverage alone is deceptive—executing a line during a happy path does not verify decision branches, error states, or boundary limits. True quality requires auditing **function coverage, branch/decision coverage, and assertion sharpness**.
+2. **Descriptive Names & Concise Rationale**: Every test name must tell a complete story:
+   `test_<unit_or_action>_<scenario_or_input>_<expected_outcome>`
+   Every test or parameterized case should feature a concise single-line `# Why: ...` comment explaining the boundary, invariant, or contract being protected.
+3. **The 4-Tier Testing Schema**: Every non-trivial function or route requires a balanced testing schema:
+   - **Tier 1 (Happy Path)**: Canonical inputs verifying core specifications and return contracts.
+   - **Tier 2 (Error & Exception Paths)**: Negative inputs asserting exact `pytest.raises(...)` exceptions or HTTP 4xx/5xx status codes.
+   - **Tier 3 (Edge Cases & Boundaries)**: Extremes ($0, \pm 1$, limits), `None`, empty strings `""`, whitespace, and empty collections.
+   - **Tier 4 (Parameterized Matrices)**: Data-driven `@pytest.mark.parametrize` matrices covering equivalence partitions.
+4. **Behavioral Invariants Over Internal Mocking**: Test observable behavior, data transformations, and contract agreements. Mock external I/O boundaries (networks, SMTP, payment gateways), but avoid mocking internal plumbing.
+5. **Continuous Regression Anchoring**: Run tests before modifying logic, after each test extraction, and after refactoring to ensure 100% test suite stability.
+
+---
+
+## The 4-Stage Testing Improvement Cycle
+
+```mermaid
+graph TD
+    subgraph Stage 0: Codebase-Wide Coverage & Inventory Audit
+        P1[Run scan_test_coverage.py] --> P2[Map Production Code to Test Files]
+        P2 --> P3[Measure Function, Branch & Assertion Ratios]
+        P3 --> P4[Rank Hotspots by Test Deficit Score - TDS]
+    end
+
+    subgraph Stage 1: In-Depth Gap Diagnosis
+        P4 --> A[Select Target Module or Endpoint]
+        A --> B[Catalog Decision Guards & None Checks]
+        B --> C[Identify Unexercised Raises & Error States]
+    end
+
+    subgraph Stage 2: Testing Schema Architecture
+        C --> D[Run propose_test_schema.py]
+        D --> E[Architect 4-Tier Schema: Happy, Error, Boundary, Matrix]
+        E --> F[Generate Descriptive Names & Concise Why Comments]
+    end
+
+    subgraph Stage 3: Suite Fortification & Verification
+        F --> G[Implement Tests with Strict Assertions]
+        G --> H[Verify Mock Boundaries & Fixture Hygiene]
+        H --> I[Run pytest Suite - Zero Regressions]
+        I --> J[Re-run Scanner to Quantify TDS Drop]
+    end
+```
+
+---
+
+## Stage 0: Project-Wide Coverage & Opportunity Triage
+
+Before writing or refactoring tests for an individual file, run the whole-codebase scanner to uncover the largest untested liabilities, unexercised branches, and highest-risk surfaces across the repository.
+
+### 1. Run the Codebase Scanner
+
+Execute the companion scanner from the project root:
+
+```bash
+# Full codebase scan (prioritizing top 10 test deficit hotspots)
+python .agent/skills/test-coverage-analyzer/scripts/scan_test_coverage.py api/ --top 10
+
+# Scan with explicit test directory mapping
+python .agent/skills/test-coverage-analyzer/scripts/scan_test_coverage.py api/ --tests-dir api/tests --top 15
+
+# Generate a clean Markdown audit report for PRs, issues, or artifacts
+python .agent/skills/test-coverage-analyzer/scripts/scan_test_coverage.py api/ --format markdown > test_coverage_audit.md
+
+# Programmatic JSON output for tool integration
+python .agent/skills/test-coverage-analyzer/scripts/scan_test_coverage.py api/ --format json
+```
+
+### 2. Metrics & Detection Capabilities
+
+The coverage scanner computes multi-dimensional quality metrics across every production file:
+
+| Metric | Target / Threshold | Why It Matters |
+|---|---|---|
+| **Function Test Ratio** | $\ge 85\%$ | Measures the proportion of production functions and route endpoints with at least one dedicated test. |
+| **Branch Points** | Tested $\ge 80\%$ | Decision points (`if`, `elif`, `match`, `for`, `while`, `try/except`, `raise`, `BoolOp`). High branch volume with low assertions represents high bug risk. |
+| **Assertion Density** | $\ge 2.0$ asserts/branch | Tests that run code without verifying assertions provide vanity coverage without regression safety. |
+| **Raised Exception Contracts** | $100\%$ checked | Every explicit `raise` in production code must have a corresponding test checking `pytest.raises`. |
+| **Test Deficit Score (TDS)** | Lower is better | Weighted composite score combining Cyclomatic Complexity, line count, unexercised branches, and domain criticality (auth, billing, routes score higher). |
+
+### 3. Hotspot Prioritization Decision Matrix
+
+When evaluating scanner output, prioritize candidates using this decision matrix:
+
+| Priority | Criteria | Characteristics | Recommended Action |
+|---|---|---|---|
+| **P1 - Critical** | Score $> 80$, Status: `UNTESTED`, Routes / Auth / Billing | Public attack surfaces, money/access logic with zero tests. | Full 4-tier testing schema architecture (Stage 2). |
+| **P2 - High ROI** | Multi-branch functions with `[MONO_FIXTURE]` or `[MISSING_ERROR_PATH]` | Tested with only 1 scalar input; untested exception paths. | Parameterized `@pytest.mark.parametrize` matrix and error contract tests. |
+| **P3 - Moderate** | Leaf functions with `[MISSING_EDGE_CASES]` | Missing boundary value tests ($0, \pm 1$, `None`, empty string). | Add targeted boundary & null-safety unit tests. |
+| **P4 - Low / Ignore** | Simple getters, dataclass boilerplate, Alembic migrations | Pure data containers or generated code. | Exclude or maintain baseline regression test. |
+
+---
+
+## Stage 1: Diagnosis & Path Audit
+
+### 1. Identify Blindspots on Target Module
+
+Run `propose_test_schema.py` on the target module to inspect its parameters, branch guards, and raises:
+
+```bash
+python .agent/skills/test-coverage-analyzer/scripts/propose_test_schema.py --file api/string_utils.py --format text
+```
+
+### 2. Inspect the 5 Classic Test Blindspots
+- **Untested Raises (`[MISSING_ERROR_PATH]`)**: Production code raises `ValueError`, `KeyError`, or `Unauthorized`, but the test suite contains no `pytest.raises` checks.
+- **Null & Missing Value Gaps (`[MISSING_EDGE_CASES]`)**: Code checks `if val is None:` or `if not items:`, but tests only pass populated, valid structures.
+- **Boundary & Off-by-One Omissions**: Code uses `<`, `<=`, `>`, `>=`, or `len(...)`, but tests do not probe exact boundary values ($0, \text{max}, \text{max}+1$).
+- **Mono-Fixture Bias (`[MONO_FIXTURE]`)**: A function with multiple decision branches is tested with only a single happy-path fixture.
+- **Superficial Assertions (`[LOW_ASSERTION_DENSITY]`)**: Tests execute a route or function, but only assert `assert response.status_code == 200` without asserting the response body, state mutations, or database records.
+
+---
+
+## Stage 2: Testing Schema Architecture
+
+Decompose testing requirements into the standardized **4-Tier Schema Framework**.
+
+### Descriptive Naming & Concise "Why" Comments Rules
+
+All tests must follow this naming convention:
+```
+test_<function_or_endpoint>_<scenario_or_input>_<expected_outcome>
+```
+Each test or parameterized case must feature a single-line `# Why: ...` comment explaining the rationale:
+
+```python
+def test_slugify_converts_symbols_and_consecutive_spaces_to_hyphens():
+    # Why: Invariant: punctuation and repeated whitespace must collapse into single URL-safe hyphens.
+    result = StringUtils.slugify("Hello, World! 10 Tips & Tricks...")
+    assert result == "hello-world-10-tips-tricks"
+```
+
+### The 4-Tier Schema Structure
+
+#### Tier 1: Core Functional & Happy Path Specifications
+Verify standard behavior with canonical inputs:
+```python
+def test_create_user_returns_user_dict_with_hashed_password():
+    # Why: Core contract: valid email/password creates an active account without exposing raw password.
+    user = create_user("dev@example.com", "secure-pass-123")
+    assert user["email"] == "dev@example.com"
+    assert user["password"] != "secure-pass-123"
+    assert user["is_active"] is True
+```
+
+#### Tier 2: Error & Exception Handling Contracts
+Verify rejection and exact exception contracts:
+```python
+def test_create_user_raises_value_error_when_email_malformed():
+    # Why: Defensive contract: reject unparseable email strings before invoking database transactions.
+    with pytest.raises(ValueError, match="Invalid email format"):
+        create_user("not-an-email", "valid-pass-123")
+```
+
+#### Tier 3: Edge Cases & Boundary Values
+Verify nulls, empty collections, zero, and boundary limits:
+```python
+def test_sanitize_scalar_returns_none_when_input_is_whitespace_or_none():
+    # Why: Boundary: whitespace-only strings must normalize to None to prevent empty database rows.
+    assert StringUtils.sanitize_frontmatter_scalar(None) is None
+    assert StringUtils.sanitize_frontmatter_scalar("   \n\t  ") is None
+```
+
+#### Tier 4: Parameterized Equivalence Matrices
+Consolidate multi-branch testing into clean, data-driven tables:
+```python
+@pytest.mark.parametrize(
+    "raw_input, expected_slug",
+    [
+        # Why: Nominal valid alphanumeric string
+        pytest.param("Simple Title", "simple-title", id="nominal_alphanumeric"),
+        # Why: Boundary: multiple consecutive punctuation symbols must not produce double hyphens
+        pytest.param("Title... With & Symbols!", "title-with-symbols", id="consecutive_symbols"),
+        # Why: Boundary: leading and trailing spaces must be stripped cleanly
+        pytest.param("   Padded Title   ", "padded-title", id="padded_whitespace"),
+    ],
+)
+def test_slugify_parameterized_equivalence_matrix(raw_input, expected_slug):
+    # Why: Matrix: validates symbol replacement and trimming across character equivalence partitions.
+    assert StringUtils.slugify(raw_input) == expected_slug
+```
+
+---
+
+## Stage 3: Fortification & Test Suite Hardening
+
+### 1. Generate Schema Code for Target
+Generate ready-to-paste boilerplate:
+```bash
+python .agent/skills/test-coverage-analyzer/scripts/propose_test_schema.py --file api/string_utils.py --function slugify --format code
+```
+
+### 2. Mock Boundary Discipline
+- **Mock external networks & third-party APIs**: Always mock HTTP calls, SMTP servers, and external AI providers (OpenAI, Anthropic).
+- **Verify inputs to mocks**: Do not just check `mock.assert_called_once()`; check `mock.assert_called_once_with(expected_payload)`.
+- **Clean teardown**: Use `monkeypatch` or pytest fixtures with automatic teardown to avoid test cross-pollution.
+
+---
+
+## Test Quality & Invariant Checklist
+
+Before declaring testing work complete, verify:
+
+- [ ] **Descriptive Naming**: Every test follows `test_<unit>_<scenario>_<expected>`.
+- [ ] **Concise "Why" Comments**: Every test has a single-line comment stating the invariant, boundary, or contract being protected.
+- [ ] **All 4 Tiers Covered**: Happy path, error contracts, edge cases/boundaries, and parameterized matrices are represented.
+- [ ] **Deterministic Execution**: Tests produce identical results regardless of execution order or random seed.
+- [ ] **Zero Test Pollution**: Tests clean up temporary files, database rows, and mocked environment variables.
+- [ ] **Strict Assertions**: Assertions verify exact return values, dictionary keys, or error messages rather than vague truthiness (`assert x is not None`).
+- [ ] **TDS Reduction**: Re-running `scan_test_coverage.py` confirms a drop in Test Deficit Score for the target file.
+- [ ] **100% Test Pass Rate**: Full test suite runs clean: `PYTHONPATH=api api/venv2/bin/pytest api/tests`.
+
+---
+
+## Step-by-Step Execution Workflow
+
+1. **Codebase Discovery & Hotspot Ranking (Stage 0)**:
+   - Run `python .agent/skills/test-coverage-analyzer/scripts/scan_test_coverage.py api/ --top 10`.
+   - Identify top deficit functions (highest TDS) or modules with `[UNTESTED]` / `[MISSING_ERROR_PATH]`.
+2. **Target Diagnosis (Stage 1)**:
+   - Inspect target function or blueprint.
+   - Run `python .agent/skills/test-coverage-analyzer/scripts/propose_test_schema.py --file <file.py> --function <func> --format text`.
+   - Identify unhandled branch guards, boundary comparisons, and exception raises.
+3. **Architect Testing Schema (Stage 2)**:
+   - Generate schema blueprint code:
+     `python .agent/skills/test-coverage-analyzer/scripts/propose_test_schema.py --file <file.py> --function <func> --format code`.
+   - Ensure descriptive test names and concise `# Why:` comments are applied.
+4. **Implement & Fortify Tests (Stage 3)**:
+   - Add tests to the corresponding test file in `api/tests/` (e.g. `api/tests/test_<module>.py`).
+   - Run tests:
+     `PYTHONPATH=api api/venv2/bin/pytest <test_file.py>`.
+5. **Final Audit & Verification**:
+   - Re-run `scan_test_coverage.py` on the modified module to confirm deficit score reduction.
+   - Run full unit test suite to guarantee 100% test pass rate and backward stability.

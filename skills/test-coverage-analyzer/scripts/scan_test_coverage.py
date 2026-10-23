@@ -1,0 +1,858 @@
+#!/usr/bin/env python3
+"""
+scan_test_coverage.py
+
+AST-based Test Coverage & Quality Scanner.
+Analyzes production Python code against test suites without requiring third-party plugins.
+
+Features:
+- Discovers production code and associated test suites.
+- Maps functions, methods, classes, and HTTP endpoints to tests via AST analysis.
+- Measures branch points, exception raises, boundary guards, and assertion density.
+- Calculates Test Deficit Score (TDS) to rank untested hotspots.
+- Detects blindspots: [UNTESTED], [LOW_ASSERTION], [MISSING_ERROR_PATH], [MISSING_EDGE_CASES], [MONO_FIXTURE].
+- Generates formatted terminal reports, GitHub-flavored Markdown, or JSON.
+
+Usage:
+    python scan_test_coverage.py [target_dir] [options]
+
+Examples:
+    python scan_test_coverage.py api/
+    python scan_test_coverage.py api/ --tests-dir api/tests --top 10
+    python scan_test_coverage.py api/ --format markdown > test_coverage_audit.md
+    python scan_test_coverage.py api/ --format json
+"""
+
+import ast
+import argparse
+import fnmatch
+import json
+import os
+import re
+import sys
+from collections import defaultdict
+from dataclasses import dataclass, field, asdict
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+
+# Default directories to ignore during scan
+DEFAULT_IGNORED_DIRS = {
+    ".git",
+    ".hg",
+    ".svn",
+    ".venv",
+    "venv",
+    "venv2",
+    "env",
+    ".env",
+    "node_modules",
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".tox",
+    "build",
+    "dist",
+    ".gemini",
+    ".agent",
+    "versions",  # Alembic migrations
+    "docker-volume-db",
+    "test-results",
+    "playwright-report",
+}
+
+DEFAULT_IGNORED_FILE_PATTERNS = {
+    "*.pyc",
+    "*.pyo",
+    "*.pyd",
+    "conftest.py",
+    "__init__.py",
+}
+
+
+@dataclass
+class TestFunctionInfo:
+    """Metadata for an individual test function found in the test suite."""
+    file_path: str
+    test_name: str
+    start_line: int
+    end_line: int
+    assertion_count: int
+    has_pytest_raises: bool
+    is_parametrized: bool
+    parametrized_cases: int
+    called_identifiers: Set[str] = field(default_factory=set)
+    route_paths_called: Set[str] = field(default_factory=set)
+
+
+@dataclass
+class FunctionCoverage:
+    """Detailed coverage and complexity metrics for a production function or method."""
+    file_path: str
+    function_name: str
+    start_line: int
+    end_line: int
+    line_count: int
+    complexity: int
+    param_count: int
+    is_method: bool = False
+    parent_class: Optional[str] = None
+    is_endpoint: bool = False
+    endpoint_path: Optional[str] = None
+    endpoint_method: Optional[str] = None
+    branches_count: int = 0
+    guard_null_count: int = 0
+    guard_boundary_count: int = 0
+    raises_count: int = 0
+    raised_exceptions: List[str] = field(default_factory=list)
+    associated_tests: List[str] = field(default_factory=list)
+    test_count: int = 0
+    assertion_count: int = 0
+    has_error_test: bool = False
+    has_boundary_test: bool = False
+    deficit_score: float = 0.0
+    status: str = "UNTESTED"  # UNTESTED, PARTIALLY_TESTED, TESTED
+    flags: List[str] = field(default_factory=list)
+
+    @property
+    def display_name(self) -> str:
+        if self.parent_class:
+            return f"{self.parent_class}.{self.function_name}"
+        return self.function_name
+
+
+@dataclass
+class FileCoverage:
+    """Aggregate coverage metrics for a single production file."""
+    file_path: str
+    total_lines: int
+    function_count: int
+    tested_function_count: int
+    partially_tested_count: int
+    untested_function_count: int
+    total_branches: int
+    total_assertions: int
+    deficit_score: float
+    functions: List[FunctionCoverage] = field(default_factory=list)
+
+    @property
+    def coverage_ratio(self) -> float:
+        if self.function_count == 0:
+            return 1.0
+        return self.tested_function_count / self.function_count
+
+
+class ASTComplexityAndBranchVisitor(ast.NodeVisitor):
+    """AST Visitor that measures cyclomatic complexity, branches, guards, and raises."""
+
+    def __init__(self):
+        self.complexity = 1
+        self.branches_count = 0
+        self.guard_null_count = 0
+        self.guard_boundary_count = 0
+        self.raises_count = 0
+        self.raised_exceptions: List[str] = []
+
+    def visit_If(self, node: ast.If) -> None:
+        self.complexity += 1
+        self.branches_count += 1
+        self._inspect_condition(node.test)
+        self.generic_visit(node)
+
+    def visit_IfExp(self, node: ast.IfExp) -> None:
+        self.complexity += 1
+        self.branches_count += 1
+        self._inspect_condition(node.test)
+        self.generic_visit(node)
+
+    def visit_For(self, node: ast.For) -> None:
+        self.complexity += 1
+        self.branches_count += 1
+        self.generic_visit(node)
+
+    def visit_AsyncFor(self, node: ast.AsyncFor) -> None:
+        self.complexity += 1
+        self.branches_count += 1
+        self.generic_visit(node)
+
+    def visit_While(self, node: ast.While) -> None:
+        self.complexity += 1
+        self.branches_count += 1
+        self._inspect_condition(node.test)
+        self.generic_visit(node)
+
+    def visit_Try(self, node: ast.Try) -> None:
+        self.complexity += len(node.handlers)
+        self.branches_count += len(node.handlers)
+        self.generic_visit(node)
+
+    def visit_Raise(self, node: ast.Raise) -> None:
+        self.raises_count += 1
+        exc_name = "Exception"
+        if node.exc:
+            if isinstance(node.exc, ast.Name):
+                exc_name = node.exc.id
+            elif isinstance(node.exc, ast.Call):
+                if isinstance(node.exc.func, ast.Name):
+                    exc_name = node.exc.func.id
+                elif isinstance(node.exc.func, ast.Attribute):
+                    exc_name = node.exc.func.attr
+        self.raised_exceptions.append(exc_name)
+        self.generic_visit(node)
+
+    def visit_Assert(self, node: ast.Assert) -> None:
+        self.complexity += 1
+        self.branches_count += 1
+        self.generic_visit(node)
+
+    def visit_BoolOp(self, node: ast.BoolOp) -> None:
+        # Each extra operand in a boolean operation adds a decision branch
+        self.complexity += max(0, len(node.values) - 1)
+        self.branches_count += max(0, len(node.values) - 1)
+        self.generic_visit(node)
+
+    def _inspect_condition(self, test_node: ast.AST) -> None:
+        """Analyze conditions for null/empty checks or boundary value comparisons."""
+        for child in ast.walk(test_node):
+            if isinstance(child, ast.Compare):
+                for op in child.ops:
+                    # Boundary comparisons
+                    if isinstance(op, (ast.Lt, ast.LtE, ast.Gt, ast.GtE)):
+                        self.guard_boundary_count += 1
+                    # Is None / Is not None checks
+                    elif isinstance(op, (ast.Is, ast.IsNot)):
+                        for comparator in child.comparators:
+                            if isinstance(comparator, ast.Constant) and comparator.value is None:
+                                self.guard_null_count += 1
+                    # Equality against empty string, empty list, or zero
+                    elif isinstance(op, (ast.Eq, ast.NotEq)):
+                        for comparator in child.comparators:
+                            if isinstance(comparator, ast.Constant) and comparator.value in ("", 0, None):
+                                self.guard_null_count += 1
+                            elif isinstance(comparator, (ast.List, ast.Dict)) and len(getattr(comparator, 'elts', getattr(comparator, 'keys', []))) == 0:
+                                self.guard_null_count += 1
+
+            # Check for unary 'not x' (frequent null/empty check)
+            elif isinstance(child, ast.UnaryOp) and isinstance(child.op, ast.Not):
+                self.guard_null_count += 1
+
+
+class TestSuiteAnalyzer(ast.NodeVisitor):
+    """Analyzes a test file to collect all test functions, assertions, and called identifiers."""
+
+    def __init__(self, file_path: str):
+        self.file_path = file_path
+        self.tests: List[TestFunctionInfo] = []
+        self._current_test: Optional[TestFunctionInfo] = None
+        self._assertion_count = 0
+        self._has_pytest_raises = False
+        self._called_ids: Set[str] = set()
+        self._route_paths: Set[str] = set()
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._process_test_function(node)
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._process_test_function(node)
+
+    def _process_test_function(self, node: Any) -> None:
+        if not node.name.startswith("test_") and not node.name.endswith("_test"):
+            self.generic_visit(node)
+            return
+
+        is_parametrized = False
+        parametrized_cases = 0
+
+        # Check for pytest.mark.parametrize
+        for dec in node.decorator_list:
+            if isinstance(dec, ast.Call):
+                func = dec.func
+                if isinstance(func, ast.Attribute) and func.attr == "parametrize":
+                    is_parametrized = True
+                    # If arglist was provided as 2nd arg, count items
+                    if len(dec.args) >= 2 and isinstance(dec.args[1], (ast.List, ast.Tuple)):
+                        parametrized_cases = len(dec.args[1].elts)
+
+        prev_test = self._current_test
+        prev_assertions = self._assertion_count
+        prev_raises = self._has_pytest_raises
+        prev_calls = self._called_ids
+        prev_routes = self._route_paths
+
+        self._assertion_count = 0
+        self._has_pytest_raises = False
+        self._called_ids = set()
+        self._route_paths = set()
+
+        self._current_test = TestFunctionInfo(
+            file_path=self.file_path,
+            test_name=node.name,
+            start_line=node.lineno,
+            end_line=getattr(node, 'end_lineno', node.lineno),
+            assertion_count=0,
+            has_pytest_raises=False,
+            is_parametrized=is_parametrized,
+            parametrized_cases=parametrized_cases,
+        )
+
+        for child in node.body:
+            self.visit(child)
+
+        self._current_test.assertion_count = self._assertion_count
+        self._current_test.has_pytest_raises = self._has_pytest_raises
+        self._current_test.called_identifiers = self._called_ids
+        self._current_test.route_paths_called = self._route_paths
+
+        self.tests.append(self._current_test)
+
+        self._current_test = prev_test
+        self._assertion_count = prev_assertions
+        self._has_pytest_raises = prev_raises
+        self._called_ids = prev_calls
+        self._route_paths = prev_routes
+
+    def visit_Assert(self, node: ast.Assert) -> None:
+        if self._current_test:
+            self._assertion_count += 1
+        self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> None:
+        if self._current_test:
+            # Check for unittest self.assert* or pytest.raises
+            if isinstance(node.func, ast.Attribute):
+                attr_name = node.func.attr
+                if attr_name.startswith("assert"):
+                    self._assertion_count += 1
+                elif attr_name == "raises":
+                    self._has_pytest_raises = True
+                    self._assertion_count += 1
+
+                # Record attribute call
+                self._called_ids.add(attr_name)
+                if isinstance(node.func.value, ast.Name):
+                    self._called_ids.add(f"{node.func.value.id}.{attr_name}")
+
+                # Check for client.get("/route"), client.post(...)
+                if attr_name in ("get", "post", "put", "patch", "delete") and node.args:
+                    if isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+                        self._route_paths.add(node.args[0].value.split("?")[0])
+
+            elif isinstance(node.func, ast.Name):
+                self._called_ids.add(node.func.id)
+
+        self.generic_visit(node)
+
+    def visit_With(self, node: ast.With) -> None:
+        if self._current_test:
+            for item in node.items:
+                if isinstance(item.context_expr, ast.Call):
+                    func = item.context_expr.func
+                    if isinstance(func, ast.Attribute) and func.attr == "raises":
+                        self._has_pytest_raises = True
+                        self._assertion_count += 1
+        self.generic_visit(node)
+
+
+class CodebaseCoverageScanner:
+    """Orchestrates scanning of production modules and cross-referencing with test suites."""
+
+    def __init__(
+        self,
+        target_path: str,
+        tests_dir: Optional[str] = None,
+        ignored_dirs: Optional[Set[str]] = None,
+    ):
+        self.target_path = Path(target_path)
+        self.tests_dir = Path(tests_dir) if tests_dir else None
+        self.ignored_dirs = ignored_dirs or DEFAULT_IGNORED_DIRS
+        self.test_inventory: List[TestFunctionInfo] = []
+        self.file_coverages: List[FileCoverage] = []
+
+    def scan(self) -> List[FileCoverage]:
+        """Perform full scan and return catalog of FileCoverage metrics."""
+        self._index_test_suite()
+        self._analyze_production_code()
+        return self.file_coverages
+
+    def _index_test_suite(self) -> None:
+        """Scan all test files in the project to index test functions, assertions, and calls."""
+        search_roots = []
+        if self.tests_dir and self.tests_dir.exists():
+            search_roots.append(self.tests_dir)
+        else:
+            # Look for common test directories
+            for candidate in ("tests", "api/tests", "Scripts/tests", "test"):
+                cand_path = Path(candidate)
+                if cand_path.exists() and cand_path.is_dir():
+                    search_roots.append(cand_path)
+
+        for root in search_roots:
+            for py_path in root.rglob("*.py"):
+                if self._should_ignore_file(py_path):
+                    continue
+                try:
+                    with open(py_path, "r", encoding="utf-8", errors="replace") as f:
+                        tree = ast.parse(f.read(), filename=str(py_path))
+                    analyzer = TestSuiteAnalyzer(str(py_path))
+                    analyzer.visit(tree)
+                    self.test_inventory.extend(analyzer.tests)
+                except (SyntaxError, UnicodeDecodeError):
+                    continue
+
+    def _analyze_production_code(self) -> None:
+        """Scan production files and map functions to indexed tests."""
+        py_files = []
+        if self.target_path.is_file():
+            py_files.append(self.target_path)
+        else:
+            for py_path in self.target_path.rglob("*.py"):
+                if self._should_ignore_file(py_path, is_production=True):
+                    continue
+                py_files.append(py_path)
+
+        for py_path in sorted(py_files):
+            try:
+                with open(py_path, "r", encoding="utf-8", errors="replace") as f:
+                    content = f.read()
+                    tree = ast.parse(content, filename=str(py_path))
+                lines = content.splitlines()
+            except (SyntaxError, UnicodeDecodeError):
+                continue
+
+            file_cov = self._analyze_file(py_path, tree, len(lines))
+            self.file_coverages.append(file_cov)
+
+    def _analyze_file(self, file_path: Path, tree: ast.AST, total_lines: int) -> FileCoverage:
+        functions: List[FunctionCoverage] = []
+
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                fn_cov = self._inspect_function(file_path, node)
+                functions.append(fn_cov)
+            elif isinstance(node, ast.ClassDef):
+                for item in node.body:
+                    if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                        fn_cov = self._inspect_function(file_path, item, parent_class=node.name)
+                        functions.append(fn_cov)
+
+        tested_count = sum(1 for f in functions if f.status == "TESTED")
+        partially_tested_count = sum(1 for f in functions if f.status == "PARTIALLY_TESTED")
+        untested_count = sum(1 for f in functions if f.status == "UNTESTED")
+        total_branches = sum(f.branches_count for f in functions)
+        total_assertions = sum(f.assertion_count for f in functions)
+        file_deficit = sum(f.deficit_score for f in functions)
+
+        return FileCoverage(
+            file_path=str(file_path),
+            total_lines=total_lines,
+            function_count=len(functions),
+            tested_function_count=tested_count,
+            partially_tested_count=partially_tested_count,
+            untested_function_count=untested_count,
+            total_branches=total_branches,
+            total_assertions=total_assertions,
+            deficit_score=round(file_deficit, 1),
+            functions=functions,
+        )
+
+    def _inspect_function(
+        self,
+        file_path: Path,
+        node: Any,
+        parent_class: Optional[str] = None,
+    ) -> FunctionCoverage:
+        visitor = ASTComplexityAndBranchVisitor()
+        visitor.visit(node)
+
+        start_line = node.lineno
+        end_line = getattr(node, "end_lineno", node.lineno)
+        line_count = max(1, end_line - start_line + 1)
+        param_count = self._count_params(node, is_method=parent_class is not None)
+
+        # Detect Flask / API route decorator
+        is_endpoint, endpoint_path, endpoint_method = self._inspect_route_decorator(node)
+
+        # Associate tests
+        matched_tests = self._find_matching_tests(file_path, node.name, parent_class, endpoint_path)
+        test_names = [t.test_name for t in matched_tests]
+        total_assertions = sum(t.assertion_count for t in matched_tests)
+        has_error_test = any(t.has_pytest_raises for t in matched_tests)
+        has_boundary_test = any(t.is_parametrized for t in matched_tests)
+
+        # Compute status
+        status, flags = self._classify_status(
+            matched_tests,
+            visitor.branches_count,
+            total_assertions,
+            visitor.raises_count,
+            has_error_test,
+            visitor.guard_null_count,
+            visitor.guard_boundary_count,
+            has_boundary_test,
+        )
+
+        # Compute Test Deficit Score (TDS)
+        deficit = self._calculate_deficit_score(
+            file_path=str(file_path),
+            line_count=line_count,
+            complexity=visitor.complexity,
+            branch_count=visitor.branches_count,
+            test_count=len(matched_tests),
+            assertion_count=total_assertions,
+            is_endpoint=is_endpoint,
+            status=status,
+        )
+
+        return FunctionCoverage(
+            file_path=str(file_path),
+            function_name=node.name,
+            start_line=start_line,
+            end_line=end_line,
+            line_count=line_count,
+            complexity=visitor.complexity,
+            param_count=param_count,
+            is_method=parent_class is not None,
+            parent_class=parent_class,
+            is_endpoint=is_endpoint,
+            endpoint_path=endpoint_path,
+            endpoint_method=endpoint_method,
+            branches_count=visitor.branches_count,
+            guard_null_count=visitor.guard_null_count,
+            guard_boundary_count=visitor.guard_boundary_count,
+            raises_count=visitor.raises_count,
+            raised_exceptions=visitor.raised_exceptions,
+            associated_tests=test_names,
+            test_count=len(matched_tests),
+            assertion_count=total_assertions,
+            has_error_test=has_error_test,
+            has_boundary_test=has_boundary_test,
+            deficit_score=deficit,
+            status=status,
+            flags=flags,
+        )
+
+    def _find_matching_tests(
+        self,
+        file_path: Path,
+        func_name: str,
+        parent_class: Optional[str],
+        endpoint_path: Optional[str],
+    ) -> List[TestFunctionInfo]:
+        """Correlate test functions to a production function."""
+        matched = []
+        base_stem = file_path.stem
+        candidates = {
+            f"test_{func_name}",
+            f"test_{func_name.lower()}",
+            f"test_{base_stem}_{func_name}",
+        }
+        if parent_class:
+            candidates.add(f"test_{parent_class.lower()}_{func_name.lower()}")
+            candidates.add(f"test_{parent_class}_{func_name}")
+
+        for test in self.test_inventory:
+            t_name = test.test_name.lower()
+
+            # Direct name match
+            if any(c.lower() in t_name for c in candidates):
+                matched.append(test)
+                continue
+
+            # Identifier call match
+            if func_name in test.called_identifiers:
+                matched.append(test)
+                continue
+            if parent_class and f"{parent_class}.{func_name}" in test.called_identifiers:
+                matched.append(test)
+                continue
+
+            # Endpoint path call match
+            if endpoint_path and any(endpoint_path in r for r in test.route_paths_called):
+                matched.append(test)
+                continue
+
+        return matched
+
+    def _classify_status(
+        self,
+        matched_tests: List[TestFunctionInfo],
+        branches: int,
+        assertions: int,
+        raises: int,
+        has_error_test: bool,
+        guard_null: int,
+        guard_boundary: int,
+        has_boundary_test: bool,
+    ) -> Tuple[str, List[str]]:
+        """Determine test coverage status and identify blindspots."""
+        flags = []
+        if not matched_tests:
+            flags.append("UNTESTED")
+            return "UNTESTED", flags
+
+        if assertions == 0:
+            flags.append("ZERO_ASSERTIONS")
+        elif assertions < max(1, branches // 2):
+            flags.append("LOW_ASSERTION_DENSITY")
+
+        if raises > 0 and not has_error_test:
+            flags.append("MISSING_ERROR_PATH")
+
+        if (guard_null > 0 or guard_boundary > 0) and not has_boundary_test:
+            flags.append("MISSING_EDGE_CASES")
+
+        if len(matched_tests) == 1 and branches >= 3 and not has_boundary_test:
+            flags.append("MONO_FIXTURE")
+
+        if "UNTESTED" in flags or "ZERO_ASSERTIONS" in flags:
+            status = "UNTESTED"
+        elif flags:
+            status = "PARTIALLY_TESTED"
+        else:
+            status = "TESTED"
+
+        return status, flags
+
+    def _calculate_deficit_score(
+        self,
+        file_path: str,
+        line_count: int,
+        complexity: int,
+        branch_count: int,
+        test_count: int,
+        assertion_count: int,
+        is_endpoint: bool,
+        status: str,
+    ) -> float:
+        """
+        Compute Test Deficit Score (TDS):
+        Higher score represents a greater risk and urgency for test coverage.
+        """
+        # Criticality multiplier based on domain risk
+        multiplier = 1.0
+        low_path = file_path.lower()
+        if "auth" in low_path or "security" in low_path:
+            multiplier = 2.0
+        elif "billing" in low_path or "payment" in low_path or "polar" in low_path:
+            multiplier = 1.8
+        elif is_endpoint or "blueprint" in low_path or "routes" in low_path:
+            multiplier = 1.5
+        elif "services" in low_path or "orchestrator" in low_path:
+            multiplier = 1.3
+
+        # Base technical liability
+        raw_deficit = (complexity * 2.0) + (line_count * 0.4) + (branch_count * 2.5)
+
+        # Coverage mitigation
+        if status == "TESTED":
+            mitigation = min(0.95, 0.4 + (assertion_count * 0.1) + (test_count * 0.15))
+        elif status == "PARTIALLY_TESTED":
+            mitigation = min(0.60, 0.15 + (assertion_count * 0.05) + (test_count * 0.08))
+        else:
+            mitigation = 0.0
+
+        tds = max(0.0, raw_deficit * (1.0 - mitigation) * multiplier)
+        return round(tds, 1)
+
+    def _inspect_route_decorator(self, node: Any) -> Tuple[bool, Optional[str], Optional[str]]:
+        """Detect whether a function has a Flask route decorator (@*.route(...))."""
+        for dec in getattr(node, "decorator_list", []):
+            if isinstance(dec, ast.Call):
+                func = dec.func
+                if isinstance(func, ast.Attribute) and func.attr == "route":
+                    path = None
+                    method = "GET"
+                    if dec.args and isinstance(dec.args[0], ast.Constant) and isinstance(dec.args[0].value, str):
+                        path = dec.args[0].value
+                    for kw in dec.keywords:
+                        if kw.arg == "methods" and isinstance(kw.value, (ast.List, ast.Tuple)):
+                            methods = [elt.value for elt in kw.value.elts if isinstance(elt, ast.Constant)]
+                            method = ",".join(methods)
+                    return True, path, method
+        return False, None, None
+
+    def _count_params(self, node: Any, is_method: bool) -> int:
+        args = node.args
+        count = len(args.args) + len(args.kwonlyargs)
+        if args.vararg:
+            count += 1
+        if args.kwarg:
+            count += 1
+        if is_method and args.args:
+            first_arg = args.args[0].arg
+            if first_arg in ("self", "cls"):
+                count -= 1
+        return max(0, count)
+
+    def _should_ignore_file(self, path: Path, is_production: bool = False) -> bool:
+        parts = set(path.parts)
+        if any(ignored in parts for ignored in self.ignored_dirs):
+            return True
+        for pattern in DEFAULT_IGNORED_FILE_PATTERNS:
+            if fnmatch.fnmatch(path.name, pattern):
+                return True
+        if is_production:
+            # Skip test files when scanning production files
+            if "tests" in parts or "test" in parts or path.name.startswith("test_") or path.name.endswith("_test.py"):
+                return True
+        return False
+
+
+def format_text_output(file_coverages: List[FileCoverage], top: int = 15) -> str:
+    """Format console report with ANSI highlights and top deficit hotspots."""
+    lines = []
+    lines.append("=" * 78)
+    lines.append("  TEST COVERAGE & QUALITY AUDIT REPORT")
+    lines.append("=" * 78)
+
+    all_functions: List[FunctionCoverage] = []
+    for fc in file_coverages:
+        all_functions.extend(fc.functions)
+
+    total_funcs = len(all_functions)
+    tested_funcs = sum(1 for f in all_functions if f.status == "TESTED")
+    partial_funcs = sum(1 for f in all_functions if f.status == "PARTIALLY_TESTED")
+    untested_funcs = sum(1 for f in all_functions if f.status == "UNTESTED")
+    total_assertions = sum(f.assertion_count for f in all_functions)
+    total_branches = sum(f.branches_count for f in all_functions)
+
+    cov_pct = (tested_funcs / total_funcs * 100) if total_funcs > 0 else 100.0
+
+    lines.append(f"Scanned Files:       {len(file_coverages)}")
+    lines.append(f"Total Functions:     {total_funcs}")
+    lines.append(f"Tested:              {tested_funcs} ({cov_pct:.1f}%)")
+    lines.append(f"Partially Tested:    {partial_funcs}")
+    lines.append(f"Untested:            {untested_funcs}")
+    lines.append(f"Total Branches:      {total_branches}")
+    lines.append(f"Total Assertions:    {total_assertions}")
+    lines.append("-" * 78)
+
+    # Top hotspot functions ranked by Test Deficit Score (TDS)
+    sorted_funcs = sorted(all_functions, key=lambda f: f.deficit_score, reverse=True)
+    hotspots = sorted_funcs[:top]
+
+    lines.append(f"\nTOP {min(top, len(hotspots))} TEST DEFICIT HOTSPOTS (Highest Testing Urgency):")
+    lines.append(f"{'Score':<7} {'Status':<16} {'CC':<4} {'Branches':<9} {'Asserts':<8} {'Function / Location'}")
+    lines.append("-" * 78)
+
+    for f in hotspots:
+        loc = f"{f.file_path}:{f.start_line}"
+        flag_str = f" [{', '.join(f.flags[:2])}]" if f.flags else ""
+        lines.append(
+            f"{f.deficit_score:<7.1f} {f.status:<16} {f.complexity:<4} {f.branches_count:<9} {f.assertion_count:<8} {f.display_name}{flag_str}"
+        )
+        lines.append(f"       --> {loc}")
+
+    lines.append("=" * 78)
+    return "\n".join(lines)
+
+
+def format_markdown_output(file_coverages: List[FileCoverage], top: int = 20) -> str:
+    """Format GitHub-flavored Markdown report suitable for PRs and artifacts."""
+    all_functions: List[FunctionCoverage] = []
+    for fc in file_coverages:
+        all_functions.extend(fc.functions)
+
+    total_funcs = len(all_functions)
+    tested_funcs = sum(1 for f in all_functions if f.status == "TESTED")
+    partial_funcs = sum(1 for f in all_functions if f.status == "PARTIALLY_TESTED")
+    untested_funcs = sum(1 for f in all_functions if f.status == "UNTESTED")
+    total_assertions = sum(f.assertion_count for f in all_functions)
+    total_branches = sum(f.branches_count for f in all_functions)
+    cov_pct = (tested_funcs / total_funcs * 100) if total_funcs > 0 else 100.0
+
+    md = []
+    md.append("# 🧪 Test Coverage & Quality Audit Report\n")
+    md.append("## Executive Summary\n")
+    md.append("| Metric | Value | Target | Status |")
+    md.append("|---|---|---|---|")
+    md.append(f"| **Production Files** | `{len(file_coverages)}` | - | - |")
+    md.append(f"| **Total Functions/Methods** | `{total_funcs}` | - | - |")
+    md.append(f"| **Fully Tested Functions** | `{tested_funcs}` ({cov_pct:.1f}%) | $\\ge 85\\%$ | {'✅ Healthy' if cov_pct >= 85 else '⚠️ Needs Attention'} |")
+    md.append(f"| **Partially Tested** | `{partial_funcs}` | Minimize | 🔍 Review Branches |")
+    md.append(f"| **Completely Untested** | `{untested_funcs}` | $0$ | {'❌ High Risk' if untested_funcs > 0 else '✅ None'} |")
+    md.append(f"| **Total Decision Branches** | `{total_branches}` | - | - |")
+    md.append(f"| **Total Assertions** | `{total_assertions}` | - | - |")
+    md.append("\n---\n")
+
+    sorted_funcs = sorted(all_functions, key=lambda f: f.deficit_score, reverse=True)
+    hotspots = sorted_funcs[:top]
+
+    md.append(f"## Top {min(top, len(hotspots))} Test Deficit Hotspots\n")
+    md.append("Hotspots are ranked by **Test Deficit Score (TDS)** combining cyclomatic complexity, branch points, exception raises, and missing assertions:\n")
+    md.append("| TDS Score | Status | CC | Branches | Asserts | Function | File & Line | Blindspots |")
+    md.append("|---|---|---|---|---|---|---|---|")
+
+    for f in hotspots:
+        flags_badges = " ".join(f"`{fl}`" for fl in f.flags) if f.flags else "`NONE`"
+        md.append(
+            f"| **{f.deficit_score:.1f}** | `{f.status}` | {f.complexity} | {f.branches_count} | {f.assertion_count} | `{f.display_name}` | `{f.file_path}:{f.start_line}` | {flags_badges} |"
+        )
+
+    md.append("\n---\n")
+    md.append("## File-Level Coverage Breakdown\n")
+    md.append("| File | Total Funcs | Tested | Untested | Branches | Assertions | Deficit Score |")
+    md.append("|---|---|---|---|---|---|---|")
+
+    sorted_files = sorted(file_coverages, key=lambda fc: fc.deficit_score, reverse=True)
+    for fc in sorted_files[:25]:
+        md.append(
+            f"| `{fc.file_path}` | {fc.function_count} | {fc.tested_function_count} | {fc.untested_function_count} | {fc.total_branches} | {fc.total_assertions} | **{fc.deficit_score:.1f}** |"
+        )
+
+    return "\n".join(md)
+
+
+def format_json_output(file_coverages: List[FileCoverage]) -> str:
+    """Format full JSON output for programmatic tool integration."""
+    data = []
+    for fc in file_coverages:
+        file_dict = asdict(fc)
+        data.append(file_dict)
+    return json.dumps(data, indent=2)
+
+
+def main():
+    parser = argparse.ArgumentParser(
+        description="AST-based Test Coverage & Quality Scanner for Python projects."
+    )
+    parser.add_argument(
+        "target",
+        nargs="?",
+        default="api",
+        help="Target directory or file to scan (default: api)",
+    )
+    parser.add_argument(
+        "--tests-dir",
+        default=None,
+        help="Path to tests directory (auto-detected if omitted)",
+    )
+    parser.add_argument(
+        "--top",
+        type=int,
+        default=15,
+        help="Number of top deficit hotspots to display (default: 15)",
+    )
+    parser.add_argument(
+        "--format",
+        choices=["text", "markdown", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+
+    args = parser.parse_args()
+
+    scanner = CodebaseCoverageScanner(target_path=args.target, tests_dir=args.tests_dir)
+    results = scanner.scan()
+
+    if args.format == "markdown":
+        print(format_markdown_output(results, top=args.top))
+    elif args.format == "json":
+        print(format_json_output(results))
+    else:
+        print(format_text_output(results, top=args.top))
+
+
+if __name__ == "__main__":
+    main()
