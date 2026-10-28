@@ -45,21 +45,61 @@ To sync and activate these skills on another machine:
    ./install.sh
    ```
 
-The script safely registers this repository's `skills/` path inside `~/.gemini/config/skills.json` without overriding any existing configurations.
+---
 
-### Manual Configuration Alternative
+## About the Setup Script (`install.sh`)
 
-If you prefer to configure manually, ensure `~/.gemini/config/skills.json` contains:
+The repository includes an idempotent, automated installer (`install.sh`) designed to configure any machine in seconds:
 
-```json
-{
-  "entries": [
-    {
-      "path": "~/Documents/Developer/agent-skills/skills"
-    }
-  ]
-}
+### What `install.sh` Does Under the Hood:
+
+1. **Global Discovery Symlinks for Instant UI Autocomplete**:
+   The Antigravity UI (IDE & Desktop App) scans standard global directory paths to populate the chat's slash (`/`) autocomplete menu. `install.sh` creates clean symlinks pointing directly to your local `skills/` folder:
+   * `~/.gemini/config/skills` ➔ `~/Documents/Developer/agent-skills/skills`
+   * `~/.agents/skills` ➔ `~/Documents/Developer/agent-skills/skills`
+   * `~/.gemini/antigravity/skills` ➔ `~/Documents/Developer/agent-skills/skills`
+   
+   Because these are symlinks, **any future `git pull` instantly reflects in Antigravity** without needing to re-run the script or re-copy files.
+
+2. **Portable JSON Manifest Configuration**:
+   It safely inspects `~/.gemini/config/skills.json` and adds the repository's path (`~/Documents/Developer/agent-skills/skills`) to the `entries` list. Existing entries and settings are preserved.
+
+3. **Idempotent & Non-Destructive**:
+   The script can be run multiple times safely. It detects existing JSON entries and refreshes existing symlinks using `ln -sfn`.
+
+### Manual Alternative
+
+If you prefer to configure manually instead of running `install.sh`:
+```bash
+# 1. Create discovery symlinks
+mkdir -p ~/.gemini/config ~/.agents
+ln -sfn ~/Documents/Developer/agent-skills/skills ~/.gemini/config/skills
+ln -sfn ~/Documents/Developer/agent-skills/skills ~/.agents/skills
+
+# 2. Add entry to ~/.gemini/config/skills.json
+# Ensure "entries" contains: {"path": "~/Documents/Developer/agent-skills/skills"}
 ```
+
+---
+
+## Keeping Laptops in Sync
+
+Whenever you add new skills or modify existing ones:
+
+1. **On your current machine**:
+   ```bash
+   cd ~/Documents/Developer/agent-skills
+   git add .
+   git commit -m "feat(skills): add new-skill"
+   git push
+   ```
+
+2. **On your other laptops**:
+   ```bash
+   cd ~/Documents/Developer/agent-skills
+   git pull
+   ```
+   *Because Antigravity reads directly from the linked directory, updates take effect immediately after `git pull`.*
 
 ---
 
@@ -80,8 +120,4 @@ Follow the hierarchical taxonomy when adding new skills:
    git add skills/<domain>-<category>-<name>
    git commit -m "feat(skills): add <domain>-<category>-<name>"
    git push
-   ```
-5. On your other laptop(s), simply run:
-   ```bash
-   git pull
    ```
