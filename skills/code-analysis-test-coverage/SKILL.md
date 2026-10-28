@@ -1,5 +1,5 @@
 ---
-name: test-coverage-analyzer
+name: code-analysis-test-coverage
 description: Analyze test coverage across codebases, diagnose untested functions, branches, and failure modes, and propose structured testing schemas including happy path, integration, and edge cases.
 ---
 

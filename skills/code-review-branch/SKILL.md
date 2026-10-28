@@ -1,5 +1,5 @@
 ---
-name: review-branch
+name: code-review-branch
 description: Perform a Senior Software Engineer code review on all changes in the current git branch against main.
 ---
 

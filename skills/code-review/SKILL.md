@@ -1,5 +1,5 @@
 ---
-name: code-reviewer
+name: code-review
 description: Perform a comprehensive, senior-level code review of changes on the current git branch, evaluating architecture, security, clean code practices, reusability, test coverage, edge cases, and business logic integrity.
 ---
 

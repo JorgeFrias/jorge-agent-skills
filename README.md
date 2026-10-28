@@ -6,15 +6,26 @@ This repository allows you to sync your personal development and engineering ski
 
 ---
 
+## Hierarchical Naming Convention
+
+Skills follow a predictable hierarchy: `<domain>-<category>[-<specialization>]`
+
+This enables intuitive slash (`/`) command autocomplete in chat:
+* Type `/code` to see all code analysis, refactoring, and review workflows.
+* Type `/code-refactor` to drill down into refactoring tools.
+* Type `/git` to access git operations.
+
+---
+
 ## Included Skills
 
-| Skill | Description |
-| :--- | :--- |
-| **`code-reviewer`** | Comprehensive, senior-level code reviews evaluating architecture, clean code practices, security, and edge cases. |
-| **`commit-message-generator`** | Structured Conventional Commits message generator based on staged diffs and git status. |
-| **`review-branch`** | Senior Software Engineer code review on all changes in the current git branch against `main`. |
-| **`srp-dry-refactorer`** | Scans projects/modules to decompose monolithic functions and consolidate duplicate logic into SRP helpers and DRY abstractions. |
-| **`test-coverage-analyzer`** | Diagnoses test coverage gaps, untested branches, failure modes, and outlines structured test schemas. |
+| Skill | Autocomplete Command | Description |
+| :--- | :--- | :--- |
+| **`code-review`** | `/code-review` | Comprehensive, senior-level code reviews evaluating architecture, clean code practices, security, and edge cases. |
+| **`code-review-branch`** | `/code-review-branch` | Senior Software Engineer code review on all changes in the current git branch against `main`. |
+| **`code-refactor-srp-dry`** | `/code-refactor-srp-dry` | Scans projects/modules to decompose monolithic functions and consolidate duplicate logic into SRP helpers and DRY abstractions. |
+| **`code-analysis-test-coverage`** | `/code-analysis-test-coverage` | Diagnoses test coverage gaps, untested branches, failure modes, and outlines structured test schemas. |
+| **`git-commit-message`** | `/git-commit-message` | Structured Conventional Commits message generator based on staged diffs and git status. |
 
 ---
 
@@ -52,23 +63,25 @@ If you prefer to configure manually, ensure `~/.gemini/config/skills.json` conta
 
 ---
 
-## How It Works
+## Adding New Skills
 
-Antigravity checks `~/.gemini/config/skills.json` as part of its global configuration hierarchy. Any skill directory placed in `skills/<skill-name>/SKILL.md` is automatically indexed and made available across all workspaces on your machine via progressive disclosure.
-
----
-
-## Adding New Universal Skills
-
-1. Create a new directory under `skills/<new-skill-name>/`.
-2. Add a `SKILL.md` with YAML frontmatter (`name` and `description`).
-3. Commit and push:
+Follow the hierarchical taxonomy when adding new skills:
+1. Choose an existing domain (`code-*`, `git-*`, etc.) or define a new one.
+2. Create a new directory under `skills/<domain>-<category>-<name>/`.
+3. Add a `SKILL.md` with matching YAML frontmatter:
+   ```yaml
+   ---
+   name: code-analysis-security
+   description: Analyze security vulnerabilities, OWASP patterns, and credential leaks.
+   ---
+   ```
+4. Commit and push:
    ```bash
-   git add skills/<new-skill-name>
-   git commit -m "feat(skills): add <new-skill-name>"
+   git add skills/<domain>-<category>-<name>
+   git commit -m "feat(skills): add <domain>-<category>-<name>"
    git push
    ```
-4. On your other laptop(s), simply run:
+5. On your other laptop(s), simply run:
    ```bash
    git pull
    ```

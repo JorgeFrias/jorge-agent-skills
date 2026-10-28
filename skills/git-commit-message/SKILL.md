@@ -1,5 +1,5 @@
 ---
-name: commit-message-generator
+name: git-commit-message
 description: Generate clear, structured Conventional Commits messages based on git changes, staged files, or user request.
 ---
 

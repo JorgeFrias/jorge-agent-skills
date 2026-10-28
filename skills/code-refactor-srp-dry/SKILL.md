@@ -1,5 +1,5 @@
 ---
-name: srp-dry-refactorer
+name: code-refactor-srp-dry
 description: Scan entire projects or target modules to identify, rank, decompose, and consolidate monolithic functions, high cyclomatic complexity, and duplicated code into clean SRP helpers and unified DRY abstractions without breaking interfaces or behavior.
 ---
 
