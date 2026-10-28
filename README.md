@@ -26,6 +26,7 @@ This enables intuitive slash (`/`) command autocomplete in chat:
 | **`code-refactor-srp-dry`** | `/code-refactor-srp-dry` | Scans projects/modules to decompose monolithic functions and consolidate duplicate logic into SRP helpers and DRY abstractions. |
 | **`code-analysis-test-coverage`** | `/code-analysis-test-coverage` | Diagnoses test coverage gaps, untested branches, failure modes, and outlines structured test schemas. |
 | **`git-commit-message`** | `/git-commit-message` | Structured Conventional Commits message generator based on staged diffs and git status. |
+| **`plan-grill-me`** | `/plan-grill-me` | Interview the user about every aspect of their task until reaching a shared understanding, walking down the design tree one question at a time. |
 
 ---
 
