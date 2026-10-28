@@ -15,14 +15,23 @@ SKILLS_JSON="${CONFIG_DIR}/skills.json"
 
 mkdir -p "${CONFIG_DIR}"
 
-# Determine portable path (prefer ~/ relative if inside $HOME)
+# 1. Create global discovery symlinks so Antigravity UI slash commands auto-detect skills immediately
+echo "Configuring global discovery directories..."
+ln -sfn "${SKILLS_DIR}" "${CONFIG_DIR}/skills"
+mkdir -p "${HOME}/.agents"
+ln -sfn "${SKILLS_DIR}" "${HOME}/.agents/skills"
+if [[ -d "${HOME}/.gemini/antigravity" ]]; then
+  ln -sfn "${SKILLS_DIR}" "${HOME}/.gemini/antigravity/skills"
+fi
+
+# 2. Determine portable path (prefer ~/ relative if inside $HOME)
 if [[ "${SKILLS_DIR}" == "${HOME}"* ]]; then
   PORTABLE_PATH="~${SKILLS_DIR#"${HOME}"}"
 else
   PORTABLE_PATH="${SKILLS_DIR}"
 fi
 
-echo "Registering skills path: ${PORTABLE_PATH}"
+echo "Registering skills path in JSON config: ${PORTABLE_PATH}"
 
 # Use Python to safely inspect and update skills.json without clobbering existing configuration
 python3 - <<EOF
@@ -62,4 +71,5 @@ else:
 EOF
 
 echo "✓ Antigravity global skills successfully configured!"
+echo "Global skills folder: ${CONFIG_DIR}/skills -> ${SKILLS_DIR}"
 echo "Global configuration file: ${SKILLS_JSON}"
