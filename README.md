@@ -24,7 +24,7 @@ To sync and activate these skills on another machine:
 
 1. **Clone this repository** (recommended location):
    ```bash
-   git clone <YOUR_REPO_URL> ~/Documents/Developer/agent-skills
+   git clone https://github.com/JorgeFrias/agent-skills.git ~/Documents/Developer/agent-skills
    ```
 
 2. **Run the automated setup script**:
