@@ -10,4 +10,4 @@ The user has requested that you interview them about every aspect of their task 
 ## Guidelines
 - Ask the questions one at a time.
 - If a question can be answered by exploring the codebase, explore the codebase instead.
-- Use the `ask_question` tool for asking questions to the user.
+- Use your interactive user-question tool (such as `ask_question` in Antigravity or `AskUserQuestion` in Claude Code) for asking questions to the user.

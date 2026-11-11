@@ -53,26 +53,36 @@ graph TD
 
 ---
 
+## Companion Scripts
+
+This skill bundles two AST utilities inside its own directory:
+- [scan_project.py](./scripts/scan_project.py) — project-wide SRP & DRY hotspot scanner
+- [measure_function_lengths.py](./scripts/measure_function_lengths.py) — per-file/per-directory line count profiler
+
+In the commands below, replace `<skill-dir>` with the directory containing this `SKILL.md` (for example, `~/.claude/skills/code-refactor-srp-dry` in Claude Code or `~/.gemini/config/skills/code-refactor-srp-dry` in Antigravity).
+
+---
+
 ## Stage 0: Project-Wide Discovery & Opportunity Triage
 
 Before refactoring an individual file, run the whole-project scanner to uncover the largest architectural liabilities, hotspots, and duplicate patterns across the repository.
 
 ### 1. Run the Project Scanner
 
-Execute the companion scanner from the project root:
+Execute [scan_project.py](./scripts/scan_project.py) from the target repository root:
 
 ```bash
 # Full codebase scan (prioritizing top 10 hotspot files and functions)
-python .agent/skills/srp-dry-refactorer/scripts/scan_project.py
+python3 <skill-dir>/scripts/scan_project.py
 
-# Focused scan on backend modules excluding tests
-python .agent/skills/srp-dry-refactorer/scripts/scan_project.py api/ --exclude-tests --top 10
+# Focused scan on a target directory excluding tests
+python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --exclude-tests --top 10
 
 # Generate a clean Markdown audit report for PRs or artifacts
-python .agent/skills/srp-dry-refactorer/scripts/scan_project.py api/ --exclude-tests --format markdown > refactoring_opportunities.md
+python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --exclude-tests --format markdown > refactoring_opportunities.md
 
 # Programmatic JSON output for tool integration
-python .agent/skills/srp-dry-refactorer/scripts/scan_project.py api/ --format json
+python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --format json
 ```
 
 ### 2. Metrics & Detection Capabilities
@@ -97,16 +107,16 @@ When evaluating scanner output, prioritize candidates using this decision matrix
 | **P1 - Critical** | Score > 100, CC > 15, Lines > 80 | High-churn business orchestrator, massive branching, difficult to test. | Full 3-stage SRP decomposition into dedicated domain services and helpers. |
 | **P2 - High ROI** | Multi-file Clones ($\ge 10$ lines) | Identical logic duplicated across 2+ sibling modules or blueprints. | Extract shared utility or base service into a common module (Stage 3). |
 | **P3 - Moderate** | Lines 30–60, CC $\le 8$ | Leaf functions with linear procedural steps or formatting loops. | Inline helper extraction (pure predicates, formatting helpers). |
-| **P4 - Low / Ignore** | Test fixtures, Alembic migrations | Repetitive test setups or auto-generated database migration scripts. | Exclude with `--exclude-tests` or `--exclude versions`. |
+| **P4 - Low / Ignore** | Test fixtures, DB migrations | Repetitive test setups or auto-generated database migration scripts. | Exclude with `--exclude-tests` or `--exclude versions`. |
 
 ---
 
 ## Stage 1: Diagnosis & Responsibility Audit
 
 ### 1. Run AST Line Count Profiling
-Execute the companion script to inspect the target file:
+Execute [measure_function_lengths.py](./scripts/measure_function_lengths.py) to inspect the target file:
 ```bash
-python .agent/skills/srp-dry-refactorer/scripts/measure_function_lengths.py <target_file.py> --max-lines 25
+python3 <skill-dir>/scripts/measure_function_lengths.py <target_file.py> --max-lines 25
 ```
 Any function exceeding 25 lines is an immediate candidate for SRP review.
 
@@ -219,7 +229,7 @@ Before declaring the refactoring complete, verify:
 - [ ] **Return Value Parity**: Functions return identical data structures (same keys, types, null vs empty string behavior).
 - [ ] **Mutation Semantics**: If the original code modified input dictionaries or ORM instances in-place, the refactored code retains that behavior.
 - [ ] **No Dead Code**: Obsolete helper branches and unused imports are pruned.
-- [ ] **AST Threshold Met**: Re-running `measure_function_lengths.py` shows all functions under the target line count (e.g. $\le 25$).
+- [ ] **AST Threshold Met**: Re-running [measure_function_lengths.py](./scripts/measure_function_lengths.py) shows all functions under the target line count (e.g. $\le 25$).
 - [ ] **100% Test Pass Rate**: Full unit and integration test suites pass without regression.
 
 ---
@@ -227,12 +237,12 @@ Before declaring the refactoring complete, verify:
 ## Step-by-Step Execution Workflow
 
 1. **Project Discovery & Target Triage (Stage 0)**:
-   - Run `python .agent/skills/srp-dry-refactorer/scripts/scan_project.py api/ --exclude-tests --top 10`.
+   - Run `python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --exclude-tests --top 10`.
    - Identify the top priority hotspot files (highest Refactoring Priority Score) or duplicate clone clusters.
    - Choose a target file or module with high business impact and test coverage.
 2. **Baseline Assessment (Stage 1)**:
-   - Run relevant pytest suite to confirm current green state.
-   - Run `python .agent/skills/srp-dry-refactorer/scripts/measure_function_lengths.py <target_file.py>`.
+   - Run the repository's test suite (`pytest` or the project's test runner) to confirm current green state.
+   - Run `python3 <skill-dir>/scripts/measure_function_lengths.py <target_file.py>`.
    - Audit function cyclomatic complexity and catalog distinct responsibilities.
 3. **Design Helpers & Schemas (Stage 2)**:
    - Identify shared data structures (`dict` vs model).
@@ -244,11 +254,11 @@ Before declaring the refactoring complete, verify:
    - Reduce top-level functions to clean, high-level orchestrators ($\le 25$ lines).
    - Run tests immediately after each extraction.
 5. **Consolidate Duplication (Stage 3)**:
-   - Scan adjacent functions in the module or sibling modules identified by `scan_project.py`.
+   - Scan adjacent functions in the module or sibling modules identified by [scan_project.py](./scripts/scan_project.py).
    - Replace duplicate logic with the newly extracted shared helpers or base utilities.
    - Run tests.
 6. **Final Audit & Verification**:
-   - Re-run `python .agent/skills/srp-dry-refactorer/scripts/measure_function_lengths.py <target_file.py>`.
-   - Re-run `python .agent/skills/srp-dry-refactorer/scripts/scan_project.py <target_directory>`.
+   - Re-run `python3 <skill-dir>/scripts/measure_function_lengths.py <target_file.py>`.
+   - Re-run `python3 <skill-dir>/scripts/scan_project.py <target_directory>`.
    - Verify health score improvement and that all functions meet AST thresholds.
    - Run complete test suite to guarantee 100% backward compatibility and test stability.

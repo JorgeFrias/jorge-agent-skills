@@ -1,8 +1,8 @@
 # Personal Agent Skills (`agent-skills`)
 
-A centralized, portable repository for universal [Antigravity](https://deepmind.google/technologies/antigravity/) agent skills.
+A centralized, portable repository for universal agent skills compatible with both **[Antigravity](https://deepmind.google/technologies/antigravity/)** and **Claude Code** (following the open Agent Skills `SKILL.md` standard).
 
-This repository allows you to sync your personal development and engineering skills across multiple laptops and have them automatically discoverable by Antigravity across all your projects.
+This repository allows you to sync your personal development and engineering skills across multiple laptops and have them automatically discoverable across all your projects in both Antigravity and Claude Code.
 
 ---
 
@@ -14,6 +14,7 @@ This enables intuitive slash (`/`) command autocomplete in chat:
 * Type `/code` to see all code analysis, refactoring, and review workflows.
 * Type `/code-refactor` to drill down into refactoring tools.
 * Type `/git` to access git operations.
+* Type `/plan` to access planning & interview workflows.
 
 ---
 
@@ -32,7 +33,7 @@ This enables intuitive slash (`/`) command autocomplete in chat:
 
 ## Quick Setup on a New Laptop
 
-To sync and activate these skills on another machine:
+To sync and activate these skills on another machine (for both Antigravity and Claude Code):
 
 1. **Clone this repository** (recommended location):
    ```bash
@@ -54,31 +55,39 @@ The repository includes an idempotent, automated installer (`install.sh`) design
 
 ### What `install.sh` Does Under the Hood:
 
-1. **Global Discovery Symlinks for Instant UI Autocomplete**:
+1. **Antigravity & Open-Standard Discovery Symlinks**:
    The Antigravity UI (IDE & Desktop App) scans standard global directory paths to populate the chat's slash (`/`) autocomplete menu. `install.sh` creates clean symlinks pointing directly to your local `skills/` folder:
    * `~/.gemini/config/skills` ➔ `~/Documents/Developer/agent-skills/skills`
    * `~/.agents/skills` ➔ `~/Documents/Developer/agent-skills/skills`
-   * `~/.gemini/antigravity/skills` ➔ `~/Documents/Developer/agent-skills/skills`
-   
-   Because these are symlinks, **any future `git pull` instantly reflects in Antigravity** without needing to re-run the script or re-copy files.
+   * `~/.gemini/antigravity/skills` ➔ `~/Documents/Developer/agent-skills/skills` (if Antigravity app directory exists)
 
-2. **Portable JSON Manifest Configuration**:
-   It safely inspects `~/.gemini/config/skills.json` and adds the repository's path (`~/Documents/Developer/agent-skills/skills`) to the `entries` list. Existing entries and settings are preserved.
+2. **Claude Code Personal Skills (`~/.claude/skills/`)**:
+   Claude Code discovers personal skills from `~/.claude/skills/<skill-name>/SKILL.md`. `install.sh` keeps `~/.claude/skills/` as a real directory and symlinks **each individual skill folder** into it (`~/.claude/skills/<skill-name>` ➔ `~/Documents/Developer/agent-skills/skills/<skill-name>`).
+   * Using per-skill symlinks avoids Claude Code's directory-symlink startup validation warning, preserves any unrelated Claude skills you already have, and prunes stale symlinks if a skill from this repo is removed or renamed.
 
-3. **Idempotent & Non-Destructive**:
-   The script can be run multiple times safely. It detects existing JSON entries and refreshes existing symlinks using `ln -sfn`.
+3. **Zero-Maintenance Syncing**:
+   Because both Antigravity and Claude Code point to this repository via symlinks, **any future `git pull` instantly reflects in both tools** (note: re-run `./install.sh` only when you add or rename a skill folder so Claude Code picks up the new per-skill symlink).
 
-### Manual Alternative
+4. **Portable JSON Manifest Configuration**:
+   It safely inspects `~/.gemini/config/skills.json` and adds the repository's path (`~/Documents/Developer/agent-skills/skills`) to the `entries` list while preserving existing entries.
+
+5. **Idempotent & Non-Destructive**:
+   Safe to run repeatedly — refreshes symlinks cleanly (`ln -sfn`) and prevents duplicate JSON entries.
+
+### Manual Configuration Alternative
 
 If you prefer to configure manually instead of running `install.sh`:
 ```bash
-# 1. Create discovery symlinks
+# 1. Antigravity & open-standard discovery symlinks
 mkdir -p ~/.gemini/config ~/.agents
 ln -sfn ~/Documents/Developer/agent-skills/skills ~/.gemini/config/skills
 ln -sfn ~/Documents/Developer/agent-skills/skills ~/.agents/skills
 
-# 2. Add entry to ~/.gemini/config/skills.json
-# Ensure "entries" contains: {"path": "~/Documents/Developer/agent-skills/skills"}
+# 2. Claude Code per-skill symlinks
+mkdir -p ~/.claude/skills
+for d in ~/Documents/Developer/agent-skills/skills/*; do
+  ln -sfn "$d" ~/.claude/skills/"$(basename "$d")"
+done
 ```
 
 ---
@@ -99,15 +108,15 @@ Whenever you add new skills or modify existing ones:
    ```bash
    cd ~/Documents/Developer/agent-skills
    git pull
+   ./install.sh   # Only needed if a new skill folder was added or renamed
    ```
-   *Because Antigravity reads directly from the linked directory, updates take effect immediately after `git pull`.*
 
 ---
 
 ## Adding New Skills
 
-Follow the hierarchical taxonomy when adding new skills:
-1. Choose an existing domain (`code-*`, `git-*`, etc.) or define a new one.
+Follow the hierarchical taxonomy when adding new skills so they work in both **Antigravity** and **Claude Code**:
+1. Choose an existing domain (`code-*`, `git-*`, `plan-*`, etc.) or define a new one.
 2. Create a new directory under `skills/<domain>-<category>-<name>/`.
 3. Add a `SKILL.md` with matching YAML frontmatter:
    ```yaml
@@ -116,9 +125,5 @@ Follow the hierarchical taxonomy when adding new skills:
    description: Analyze security vulnerabilities, OWASP patterns, and credential leaks.
    ---
    ```
-4. Commit and push:
-   ```bash
-   git add skills/<domain>-<category>-<name>
-   git commit -m "feat(skills): add <domain>-<category>-<name>"
-   git push
-   ```
+4. Keep instructions tool-agnostic (avoid hardcoding `.agent/skills/...` paths or client-specific tool names; link companion files via relative paths like `./scripts/...`).
+5. Commit, push, and run `./install.sh` on any machine where the new folder needs to be linked into `~/.claude/skills/`.

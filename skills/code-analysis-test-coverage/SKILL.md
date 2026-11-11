@@ -59,26 +59,36 @@ graph TD
 
 ---
 
+## Companion Scripts
+
+This skill bundles two AST analysis utilities inside its own directory:
+- [scan_test_coverage.py](./scripts/scan_test_coverage.py) — codebase-wide coverage & Test Deficit Score scanner
+- [propose_test_schema.py](./scripts/propose_test_schema.py) — 4-tier testing schema generator
+
+In the commands below, replace `<skill-dir>` with the directory containing this `SKILL.md` (for example, `~/.claude/skills/code-analysis-test-coverage` in Claude Code or `~/.gemini/config/skills/code-analysis-test-coverage` in Antigravity).
+
+---
+
 ## Stage 0: Project-Wide Coverage & Opportunity Triage
 
 Before writing or refactoring tests for an individual file, run the whole-codebase scanner to uncover the largest untested liabilities, unexercised branches, and highest-risk surfaces across the repository.
 
 ### 1. Run the Codebase Scanner
 
-Execute the companion scanner from the project root:
+Execute [scan_test_coverage.py](./scripts/scan_test_coverage.py) from the target repository root:
 
 ```bash
 # Full codebase scan (prioritizing top 10 test deficit hotspots)
-python .agent/skills/test-coverage-analyzer/scripts/scan_test_coverage.py api/ --top 10
+python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --top 10
 
 # Scan with explicit test directory mapping
-python .agent/skills/test-coverage-analyzer/scripts/scan_test_coverage.py api/ --tests-dir api/tests --top 15
+python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --tests-dir <tests_dir> --top 15
 
 # Generate a clean Markdown audit report for PRs, issues, or artifacts
-python .agent/skills/test-coverage-analyzer/scripts/scan_test_coverage.py api/ --format markdown > test_coverage_audit.md
+python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format markdown > test_coverage_audit.md
 
 # Programmatic JSON output for tool integration
-python .agent/skills/test-coverage-analyzer/scripts/scan_test_coverage.py api/ --format json
+python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format json
 ```
 
 ### 2. Metrics & Detection Capabilities
@@ -102,7 +112,7 @@ When evaluating scanner output, prioritize candidates using this decision matrix
 | **P1 - Critical** | Score $> 80$, Status: `UNTESTED`, Routes / Auth / Billing | Public attack surfaces, money/access logic with zero tests. | Full 4-tier testing schema architecture (Stage 2). |
 | **P2 - High ROI** | Multi-branch functions with `[MONO_FIXTURE]` or `[MISSING_ERROR_PATH]` | Tested with only 1 scalar input; untested exception paths. | Parameterized `@pytest.mark.parametrize` matrix and error contract tests. |
 | **P3 - Moderate** | Leaf functions with `[MISSING_EDGE_CASES]` | Missing boundary value tests ($0, \pm 1$, `None`, empty string). | Add targeted boundary & null-safety unit tests. |
-| **P4 - Low / Ignore** | Simple getters, dataclass boilerplate, Alembic migrations | Pure data containers or generated code. | Exclude or maintain baseline regression test. |
+| **P4 - Low / Ignore** | Simple getters, dataclass boilerplate, DB migrations | Pure data containers or generated code. | Exclude or maintain baseline regression test. |
 
 ---
 
@@ -110,10 +120,10 @@ When evaluating scanner output, prioritize candidates using this decision matrix
 
 ### 1. Identify Blindspots on Target Module
 
-Run `propose_test_schema.py` on the target module to inspect its parameters, branch guards, and raises:
+Run [propose_test_schema.py](./scripts/propose_test_schema.py) on the target module to inspect its parameters, branch guards, and raises:
 
 ```bash
-python .agent/skills/test-coverage-analyzer/scripts/propose_test_schema.py --file api/string_utils.py --format text
+python3 <skill-dir>/scripts/propose_test_schema.py --file <target_file.py> --format text
 ```
 
 ### 2. Inspect the 5 Classic Test Blindspots
@@ -201,11 +211,11 @@ def test_slugify_parameterized_equivalence_matrix(raw_input, expected_slug):
 ### 1. Generate Schema Code for Target
 Generate ready-to-paste boilerplate:
 ```bash
-python .agent/skills/test-coverage-analyzer/scripts/propose_test_schema.py --file api/string_utils.py --function slugify --format code
+python3 <skill-dir>/scripts/propose_test_schema.py --file <target_file.py> --function <func> --format code
 ```
 
 ### 2. Mock Boundary Discipline
-- **Mock external networks & third-party APIs**: Always mock HTTP calls, SMTP servers, and external AI providers (OpenAI, Anthropic).
+- **Mock external networks & third-party APIs**: Always mock HTTP calls, SMTP servers, and external AI providers (OpenAI, Anthropic, Gemini).
 - **Verify inputs to mocks**: Do not just check `mock.assert_called_once()`; check `mock.assert_called_once_with(expected_payload)`.
 - **Clean teardown**: Use `monkeypatch` or pytest fixtures with automatic teardown to avoid test cross-pollution.
 
@@ -221,28 +231,27 @@ Before declaring testing work complete, verify:
 - [ ] **Deterministic Execution**: Tests produce identical results regardless of execution order or random seed.
 - [ ] **Zero Test Pollution**: Tests clean up temporary files, database rows, and mocked environment variables.
 - [ ] **Strict Assertions**: Assertions verify exact return values, dictionary keys, or error messages rather than vague truthiness (`assert x is not None`).
-- [ ] **TDS Reduction**: Re-running `scan_test_coverage.py` confirms a drop in Test Deficit Score for the target file.
-- [ ] **100% Test Pass Rate**: Full test suite runs clean: `PYTHONPATH=api api/venv2/bin/pytest api/tests`.
+- [ ] **TDS Reduction**: Re-running [scan_test_coverage.py](./scripts/scan_test_coverage.py) confirms a drop in Test Deficit Score for the target file.
+- [ ] **100% Test Pass Rate**: Full test suite runs clean using the repository's configured test runner (e.g. `pytest`).
 
 ---
 
 ## Step-by-Step Execution Workflow
 
 1. **Codebase Discovery & Hotspot Ranking (Stage 0)**:
-   - Run `python .agent/skills/test-coverage-analyzer/scripts/scan_test_coverage.py api/ --top 10`.
+   - Run `python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --top 10`.
    - Identify top deficit functions (highest TDS) or modules with `[UNTESTED]` / `[MISSING_ERROR_PATH]`.
 2. **Target Diagnosis (Stage 1)**:
-   - Inspect target function or blueprint.
-   - Run `python .agent/skills/test-coverage-analyzer/scripts/propose_test_schema.py --file <file.py> --function <func> --format text`.
+   - Inspect target function or module.
+   - Run `python3 <skill-dir>/scripts/propose_test_schema.py --file <file.py> --function <func> --format text`.
    - Identify unhandled branch guards, boundary comparisons, and exception raises.
 3. **Architect Testing Schema (Stage 2)**:
    - Generate schema blueprint code:
-     `python .agent/skills/test-coverage-analyzer/scripts/propose_test_schema.py --file <file.py> --function <func> --format code`.
+     `python3 <skill-dir>/scripts/propose_test_schema.py --file <file.py> --function <func> --format code`.
    - Ensure descriptive test names and concise `# Why:` comments are applied.
 4. **Implement & Fortify Tests (Stage 3)**:
-   - Add tests to the corresponding test file in `api/tests/` (e.g. `api/tests/test_<module>.py`).
-   - Run tests:
-     `PYTHONPATH=api api/venv2/bin/pytest <test_file.py>`.
+   - Add tests to the corresponding test file in the project's test suite (e.g. `tests/test_<module>.py`).
+   - Run tests using the repository's Python environment / `pytest` command.
 5. **Final Audit & Verification**:
-   - Re-run `scan_test_coverage.py` on the modified module to confirm deficit score reduction.
+   - Re-run [scan_test_coverage.py](./scripts/scan_test_coverage.py) on the modified module to confirm deficit score reduction.
    - Run full unit test suite to guarantee 100% test pass rate and backward stability.

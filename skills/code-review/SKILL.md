@@ -44,7 +44,7 @@ This skill guides the agent in executing high-caliber, senior-level code reviews
 
 ### 4. 🧩 Reusable Code & Component Architecture
 - **Duplication Detection**: Has code been copied and pasted instead of utilizing or extending existing utilities, services, or UI components?
-- **Design System Adherence**: In frontend code, are existing design tokens (e.g., `_variables.scss`, shared color/spacing tokens) and shared UI components reused?
+- **Design System Adherence**: In frontend code, are existing design tokens (CSS/SCSS variables, theme tokens) and shared UI components reused?
 - **Right Abstraction Level**: Avoid premature over-engineering, but extract shared domain helpers when common logic appears in multiple places.
 
 ### 5. 🧪 Test Coverage & Edge Cases
@@ -53,12 +53,12 @@ This skill guides the agent in executing high-caliber, senior-level code reviews
   - `None`, `null`, `undefined`, empty strings, empty arrays/collections.
   - Off-by-one errors, zero division, negative values, extreme input lengths.
   - Unicode/special characters in strings.
-  - Network timeouts, external API failure, and LLM malformed JSON responses.
+  - Network timeouts, external API failure, and malformed external/LLM JSON responses.
 - **Test Quality**: Do tests assert specific outcomes and invariants rather than merely asserting "no exception raised"? Are mocks realistic?
 
 ### 6. 💼 Business Logic & Domain Correctness
 - **Domain Invariants**: Does the code faithfully implement the intended business rules without subtle logic inversions or missed requirements?
-- **Data Integrity & Migrations**: Are database schema changes accompanied by reversible, safe Alembic/SQL migrations? Are defaults and foreign key cascades safe?
+- **Data Integrity & Migrations**: Are database schema changes accompanied by reversible, safe migrations? Are defaults and foreign key cascades safe?
 - **Backward Compatibility**: Do API changes break existing mobile/web clients or public consumers?
 
 ---
@@ -122,7 +122,7 @@ Execute git commands to inspect the branch status:
    *(Also check unstaged/staged working tree changes `git diff` / `git diff --cached` if working with uncommitted edits).*
 
 ### Step 2: Contextual Code Inspection
-- For every modified or newly created file, view the entire file or relevant sections using `view_file`.
+- For every modified or newly created file, read the entire file or relevant sections in full context.
 - Check callers, imports, schemas, database models, and route definitions to verify end-to-end correctness.
 
 ### Step 3: Deep Pillar Analysis & Severity Classification
@@ -136,9 +136,7 @@ Classify every issue using standard severity levels:
 | 🟢 `[PRAISE]` | Commendation | Highlight excellent craftsmanship, clean abstractions, thoughtful edge-case handling, or thorough tests. |
 
 ### Step 4: Verification (Optional / Targeted)
-When relevant, run the project's test suite or linters to check for broken regressions:
-- Backend: `PYTHONPATH=api pytest api/tests`
-- Frontend: `npm run lint` or `npm run test` (under `front/`)
+When relevant, run the repository's test suite or linters to verify there are no regressions (e.g., `pytest`, `npm test`, `npm run lint`, or the project's configured check commands).
 
 ### Step 5: Generate the Senior Code Review Report
 Deliver a structured review using the standard template below.
@@ -160,7 +158,7 @@ Deliver a structured review using the standard template below.
 
 ## 2. Change Summary & Scope
 - **Files Changed**: `X files (+Y lines, -Z lines)`
-- **Key Modules Affected**: (e.g., `api/vault_matcher/`, `front/src/components/`, `api/database/models.py`)
+- **Key Modules Affected**: (e.g., `src/services/`, `src/components/`, `db/models.py`)
 - **Primary Objective**: Brief recap of what this branch accomplishes.
 
 ---
@@ -222,16 +220,6 @@ Deliver a structured review using the standard template below.
 
 ---
 
-## Repository-Specific Review Context (The Resume Monster)
+## Repository-Specific Context
 
-When reviewing code in this repository, keep these specific domains and conventions in mind:
-- **Backend (`api/`)**:
-  - FastAPI endpoints, Pydantic schemas, SQLAlchemy models, Alembic migrations.
-  - Async session management with `async with` and proper transaction rollback.
-  - LLM calls: check token management, prompt template security, JSON parsing fallbacks, and timeouts.
-- **Frontend (`front/`)**:
-  - Next.js App Router (`front/src/app/...`), React Server / Client Components (`"use client"` discipline).
-  - Design Tokens: verify adherence to `knoweledge/design_system.md` and `front/src/app/_variables.scss`.
-  - Localization: verify copy is not hardcoded if using localization dictionaries.
-- **Knowledge Base Lookup**:
-  - Refer to `knoweledge/` for product, business rules, design tokens, and infrastructure guidelines.
+Before concluding a review, check the active repository's local conventions if present (such as `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, design-system tokens, or workspace-specific rules/skills) so architectural, localization, and styling checks align with the codebase's own standards.

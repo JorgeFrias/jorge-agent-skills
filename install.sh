@@ -12,11 +12,12 @@ fi
 
 CONFIG_DIR="${HOME}/.gemini/config"
 SKILLS_JSON="${CONFIG_DIR}/skills.json"
+CLAUDE_SKILLS_DIR="${HOME}/.claude/skills"
 
 mkdir -p "${CONFIG_DIR}"
 
-# 1. Create global discovery symlinks so Antigravity UI slash commands auto-detect skills immediately
-echo "Configuring global discovery directories..."
+# 1. Create Antigravity & open-standard global discovery symlinks
+echo "Configuring Antigravity & global discovery directories..."
 ln -sfn "${SKILLS_DIR}" "${CONFIG_DIR}/skills"
 mkdir -p "${HOME}/.agents"
 ln -sfn "${SKILLS_DIR}" "${HOME}/.agents/skills"
@@ -24,7 +25,30 @@ if [[ -d "${HOME}/.gemini/antigravity" ]]; then
   ln -sfn "${SKILLS_DIR}" "${HOME}/.gemini/antigravity/skills"
 fi
 
-# 2. Determine portable path (prefer ~/ relative if inside $HOME)
+# 2. Configure Claude Code personal skills (~/.claude/skills/<skill-name>)
+# Keep ~/.claude/skills as a real directory and symlink individual skills to avoid
+# Claude Code's directory-symlink startup validation warning and preserve other skills.
+echo "Configuring Claude Code global skills directory..."
+mkdir -p "${CLAUDE_SKILLS_DIR}"
+
+# Prune dangling symlinks inside ~/.claude/skills that previously pointed into this repo
+for existing in "${CLAUDE_SKILLS_DIR}"/*; do
+  if [[ -L "${existing}" && ! -e "${existing}" ]]; then
+    target="$(readlink "${existing}" || true)"
+    if [[ "${target}" == "${SKILLS_DIR}/"* ]]; then
+      rm -f "${existing}"
+    fi
+  fi
+done
+
+for skill_path in "${SKILLS_DIR}"/*; do
+  if [[ -d "${skill_path}" ]]; then
+    skill_name="$(basename "${skill_path}")"
+    ln -sfn "${skill_path}" "${CLAUDE_SKILLS_DIR}/${skill_name}"
+  fi
+done
+
+# 3. Register portable path in Antigravity ~/.gemini/config/skills.json
 if [[ "${SKILLS_DIR}" == "${HOME}"* ]]; then
   PORTABLE_PATH="~${SKILLS_DIR#"${HOME}"}"
 else
@@ -33,7 +57,6 @@ fi
 
 echo "Registering skills path in JSON config: ${PORTABLE_PATH}"
 
-# Use Python to safely inspect and update skills.json without clobbering existing configuration
 python3 - <<EOF
 import json
 import os
@@ -54,7 +77,6 @@ if os.path.exists(config_path) and os.path.getsize(config_path) > 0:
 if "entries" not in data or not isinstance(data["entries"], list):
     data["entries"] = []
 
-# Check if path already registered
 exists = any(
     isinstance(entry, dict) and entry.get("path") == portable_path
     for entry in data["entries"]
@@ -70,6 +92,7 @@ else:
     print(f"Entry {portable_path} is already present in {config_path}")
 EOF
 
-echo "✓ Antigravity global skills successfully configured!"
-echo "Global skills folder: ${CONFIG_DIR}/skills -> ${SKILLS_DIR}"
-echo "Global configuration file: ${SKILLS_JSON}"
+echo "✓ Global skills configured for Antigravity and Claude Code!"
+echo "Antigravity skills folder: ${CONFIG_DIR}/skills -> ${SKILLS_DIR}"
+echo "Antigravity JSON config:   ${SKILLS_JSON}"
+echo "Claude Code skills folder: ${CLAUDE_SKILLS_DIR}"

@@ -37,26 +37,21 @@ This skill provides guidelines and procedures for crafting concise, informative,
 
 ---
 
-## 2. Common Scopes in this Repository
+## 2. Determining Scope
 
-- **front**: General frontend changes (`front/src/...`)
-- **api**: General backend API changes (`api/...`)
-- **vault-matcher**: Experience Vault / Fit Matcher logic (`api/vault_matcher/...`)
-- **ats**: ATS scoring & processing engine (`api/ats/...`)
-- **nav**: Navigation, navbar, breadcrumbs, locale switchers
-- **blog**: Marketing & blog subsystem
-- **interview**: Interview preparation & audio modules
-- **ui**: Reusable design system / UI components (`front/src/components/...`)
-- **config**: Root project configurations, Dockerfiles, workspace configs
+Derive the optional `<scope>` from the active repository's structure and recent commit conventions (`git log --oneline -n 20`):
+- Match existing project conventions if the repo already uses consistent scopes (e.g., `api`, `web`, `auth`, `ui`, `db`, `config`, `skills`).
+- Otherwise, use the concise module, package, or feature directory name most affected by the change (or omit the scope for cross-cutting changes).
 
 ---
 
 ## 3. Workflow for Generating Commit Messages
 
 1. **Inspect Changes**:
-   - Run `git status` and `git diff` (or `git diff --cached`) to inspect exact code modifications.
+   - Run `git status`, `git diff`, or `git diff --cached` to inspect exact code modifications.
+   - Optionally check `git log --oneline -n 15` to match repository style and existing scope names.
 2. **Determine Scope and Intent**:
-   - Identify the primary area impacted (`front`, `api`, `vault-matcher`, etc.).
+   - Identify the primary area impacted.
    - Distinguish whether it is a `feat`, `fix`, `refactor`, `style`, `chore`, etc.
 3. **Write the Title**:
    - Limit to 50-72 characters.

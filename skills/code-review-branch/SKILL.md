@@ -7,12 +7,12 @@ description: Perform a Senior Software Engineer code review on all changes in th
 
 This skill executes a comprehensive Senior/Staff Software Engineer review on all changes in the current branch against `main`.
 
-1. Inspect current branch, git status, and diff against the merge base with `main`:
+1. Inspect current branch, git status, and diff against the merge base with `main` (falling back to `master` if `main` does not exist):
 ```bash
 git branch --show-current && git status --short && git diff $(git merge-base main HEAD)..HEAD --stat
 ```
 
-2. Activate and follow the [`code-reviewer` skill](file:///Users/Jorge/Documents/Developer/resume_monster/.agent/skills/code-reviewer/SKILL.md) to inspect files in full context and perform a multi-pillar review covering:
+2. Activate and follow the [`code-review` skill](../code-review/SKILL.md) to inspect files in full context and perform a multi-pillar review covering:
    - Architecture & System Design
    - Security & Vulnerability Analysis
    - Clean Code & Engineering Best Practices
