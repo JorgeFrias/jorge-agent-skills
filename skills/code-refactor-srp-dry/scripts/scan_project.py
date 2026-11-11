@@ -5,7 +5,7 @@ scan_project.py
 Whole-project scanner for Single Responsibility Principle (SRP) and Don't Repeat Yourself (DRY)
 improvement opportunities.
 
-Analyzes Python codebases for:
+Analyzes Python and Swift codebases for:
 - SRP Violations: Bloated functions, high cyclomatic complexity, argument overload, class bloat.
 - DRY Violations: Duplicate code blocks (token/line window hashing), duplicate literal collections.
 - Hotspot Ranking: Scores files and functions to prioritize refactoring candidates.
@@ -18,6 +18,9 @@ Examples:
     python scan_project.py api/ --exclude-tests --top 10
     python scan_project.py api/ --format markdown > refactor_audit.md
     python scan_project.py api/ --format json
+    python scan_project.py App/ --lang swift --exclude-tests --skip-view-builders
+
+Swift files are parsed by swift_analyzer.py (a dependency-free lexer and brace parser), Python files by `ast`.
 """
 
 import ast
@@ -31,6 +34,12 @@ from collections import defaultdict
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from swift_analyzer import SwiftFileAnalyzer  # noqa: E402
+
+# Source file extension -> language name.
+LANGUAGE_EXTENSIONS = {".py": "python", ".swift": "swift"}
 
 
 # Default directories and file patterns to ignore
@@ -59,7 +68,17 @@ DEFAULT_IGNORED_DIRS = {
     ".gemini",
     ".agent",
     "versions",  # Alembic migration versions
+    # Swift / Xcode
+    ".build",
+    ".swiftpm",
+    "DerivedData",
+    "Pods",
+    "Carthage",
+    "xcuserdata",
 }
+
+# Directories whose name ends with one of these are bundles, not source folders.
+DEFAULT_IGNORED_DIR_SUFFIXES = (".xcodeproj", ".xcworkspace", ".xcassets", ".playground")
 
 DEFAULT_IGNORED_FILE_PATTERNS = {
     "*.pyc",
@@ -81,6 +100,10 @@ class FunctionMetric:
     param_count: int
     is_method: bool = False
     parent_class: Optional[str] = None
+    # "function" for Python; "func", "init", "deinit", "subscript" or "property" (computed) for Swift.
+    kind: str = "function"
+    # Swift: returns `some View` (a SwiftUI body or view builder). See `--skip-view-builders`.
+    is_view_builder: bool = False
 
     @property
     def display_name(self) -> str:
@@ -330,6 +353,74 @@ class CodeASTAnalyzer:
                     if len(canon) >= 3:
                         self.literal_tuples.append((canon, node.lineno))
 
+    def normalized_lines(self) -> List[Tuple[int, str]]:
+        """Stripped lines for duplicate detection, without blank lines, comments and docstring markers."""
+        result: List[Tuple[int, str]] = []
+        for lineno, raw_line in enumerate(self.content.splitlines(), start=1):
+            stripped = raw_line.strip()
+            if not stripped or stripped.startswith("#") or stripped in ('"""', "'''"):
+                continue
+            result.append((lineno, stripped))
+        return result
+
+
+class SwiftCodeAnalyzer:
+    """Same interface as `CodeASTAnalyzer`, for a `.swift` file (see swift_analyzer.py)."""
+
+    def __init__(self, file_path: Path, relative_path: str):
+        self.file_path = file_path
+        self.relative_path = relative_path
+        self.functions: List[FunctionMetric] = []
+        self.classes: List[ClassMetric] = []
+        self.literal_tuples: List[Tuple[Tuple[str, ...], int]] = []
+        self.error: Optional[str] = None
+        self.content: str = ""
+        self._analyzer: Optional[SwiftFileAnalyzer] = None
+
+    def analyze(self) -> bool:
+        try:
+            self.content = self.file_path.read_text(encoding="utf-8")
+            self._analyzer = SwiftFileAnalyzer(self.content).analyze()
+        except Exception as e:
+            self.error = str(e)
+            return False
+
+        self.functions = [
+            FunctionMetric(
+                file_path=self.relative_path,
+                function_name=fn.name,
+                start_line=fn.start_line,
+                end_line=fn.end_line,
+                line_count=fn.line_count,
+                complexity=fn.complexity,
+                param_count=fn.param_count,
+                is_method=fn.is_method,
+                parent_class=fn.parent,
+                kind=fn.kind,
+                is_view_builder=fn.returns_some_view,
+            )
+            for fn in self._analyzer.functions
+        ]
+        self.classes = [
+            ClassMetric(
+                file_path=self.relative_path,
+                class_name=t.name,
+                start_line=t.start_line,
+                end_line=t.end_line,
+                line_count=t.line_count,
+                method_count=t.method_count,
+            )
+            for t in self._analyzer.types
+        ]
+        self.literal_tuples = list(self._analyzer.literal_tuples)
+        return True
+
+    def normalized_lines(self) -> List[Tuple[int, str]]:
+        return self._analyzer.normalized_lines() if self._analyzer else []
+
+
+ANALYZERS = {"python": CodeASTAnalyzer, "swift": SwiftCodeAnalyzer}
+
 
 class DuplicateCodeScanner:
     """Detects duplicated code blocks using normalized line-window hashing."""
@@ -341,16 +432,23 @@ class DuplicateCodeScanner:
         # Processed file normalized lines: file_path -> list of (original_line_num, normalized_text)
         self.file_normalized_lines: Dict[str, List[Tuple[int, str]]] = {}
 
-    def add_file(self, relative_path: str, content: str) -> None:
+    def add_file(
+        self,
+        relative_path: str,
+        content: str,
+        normalized_lines: Optional[List[Tuple[int, str]]] = None,
+    ) -> None:
+        """`normalized_lines` are the (line number, stripped text) pairs to compare, without comments. When omitted,
+        Python rules are used."""
         lines = content.splitlines()
-        normalized_lines: List[Tuple[int, str]] = []
-
-        for lineno, raw_line in enumerate(lines, start=1):
-            stripped = raw_line.strip()
-            # Ignore empty lines, docstring markers, and comments
-            if not stripped or stripped.startswith("#") or stripped in ('"""', "'''"):
-                continue
-            normalized_lines.append((lineno, stripped))
+        if normalized_lines is None:
+            normalized_lines = []
+            for lineno, raw_line in enumerate(lines, start=1):
+                stripped = raw_line.strip()
+                # Ignore empty lines, docstring markers, and comments
+                if not stripped or stripped.startswith("#") or stripped in ('"""', "'''"):
+                    continue
+                normalized_lines.append((lineno, stripped))
 
         self.file_normalized_lines[relative_path] = normalized_lines
 
@@ -455,6 +553,8 @@ class ProjectScanner:
         exclude_patterns: Optional[List[str]] = None,
         exclude_tests: bool = False,
         only_tests: bool = False,
+        languages: Optional[List[str]] = None,
+        skip_view_builders: bool = False,
     ):
         self.root_path = root_path.resolve()
         self.max_lines = max_lines
@@ -464,6 +564,10 @@ class ProjectScanner:
         self.exclude_patterns = exclude_patterns or []
         self.exclude_tests = exclude_tests
         self.only_tests = only_tests
+        # Languages to scan; all supported ones by default.
+        self.languages = set(languages or LANGUAGE_EXTENSIONS.values())
+        # Leave SwiftUI bodies and view builders out of the SRP metrics (they still count for duplicates).
+        self.skip_view_builders = skip_view_builders
 
         self.file_reports: Dict[str, FileReport] = {}
         self.all_functions: List[FunctionMetric] = []
@@ -478,6 +582,8 @@ class ProjectScanner:
 
         # Check default ignored directories
         if any(ignored in parts for ignored in DEFAULT_IGNORED_DIRS):
+            return True
+        if any(part.endswith(DEFAULT_IGNORED_DIR_SUFFIXES) for part in path.parts):
             return True
 
         # Check filename patterns
@@ -496,6 +602,9 @@ class ProjectScanner:
             or path.name.endswith("_test.py")
             or "tests" in parts
             or "test" in parts
+            # Swift / Xcode: `FooTests.swift`, `MyAppTests/`, `MyAppUITests/`
+            or path.name.endswith(("Tests.swift", "Test.swift"))
+            or any(part.endswith("Tests") for part in path.parts)
         )
         if self.exclude_tests and is_test:
             return True
@@ -504,52 +613,61 @@ class ProjectScanner:
 
         return False
 
-    def scan(self) -> None:
-        python_files: List[Path] = []
-        if self.root_path.is_file():
-            python_files = [self.root_path]
-        else:
-            for root, dirs, files in os.walk(self.root_path):
-                # Prune ignored directories in-place for fast traversal
-                dirs[:] = [d for d in dirs if not self.should_ignore_path(Path(root) / d)]
-                for file_name in files:
-                    if file_name.endswith(".py"):
-                        file_path = Path(root) / file_name
-                        if not self.should_ignore_path(file_path):
-                            python_files.append(file_path)
+    def language_of(self, path: Path) -> Optional[str]:
+        language = LANGUAGE_EXTENSIONS.get(path.suffix)
+        return language if language in self.languages else None
 
-        for fpath in python_files:
+    def collect_source_files(self) -> List[Path]:
+        if self.root_path.is_file():
+            return [self.root_path] if self.language_of(self.root_path) else []
+        source_files: List[Path] = []
+        for root, dirs, files in os.walk(self.root_path):
+            # Prune ignored directories in-place for fast traversal
+            dirs[:] = [d for d in dirs if not self.should_ignore_path(Path(root) / d)]
+            for file_name in sorted(files):
+                file_path = Path(root) / file_name
+                if self.language_of(file_path) and not self.should_ignore_path(file_path):
+                    source_files.append(file_path)
+        return source_files
+
+    def scan(self) -> None:
+        for fpath in self.collect_source_files():
             try:
                 rel_path = str(fpath.relative_to(self.root_path))
             except ValueError:
                 rel_path = str(fpath)
+            if rel_path == ".":
+                rel_path = fpath.name
 
-            analyzer = CodeASTAnalyzer(fpath, rel_path)
+            analyzer = ANALYZERS[self.language_of(fpath)](fpath, rel_path)
             if not analyzer.analyze():
                 self.parse_errors.append((rel_path, analyzer.error or "Unknown error"))
                 continue
 
             # Pass content to duplicate code scanner
-            self.duplicate_scanner.add_file(rel_path, analyzer.content)
+            self.duplicate_scanner.add_file(rel_path, analyzer.content, analyzer.normalized_lines())
 
             # Collect literal tuples
             for lit_tuple, lineno in analyzer.literal_tuples:
                 self.literal_map[lit_tuple].append((rel_path, lineno))
 
             # Store metrics
-            self.all_functions.extend(analyzer.functions)
+            functions = analyzer.functions
+            if self.skip_view_builders:
+                functions = [fn for fn in functions if not fn.is_view_builder]
+            self.all_functions.extend(functions)
             self.all_classes.extend(analyzer.classes)
 
             # Build file report
             total_lines = len(analyzer.content.splitlines())
-            srp_lines = sum(1 for fn in analyzer.functions if fn.line_count > self.max_lines)
-            srp_comp = sum(1 for fn in analyzer.functions if fn.complexity > self.max_complexity)
-            srp_params = sum(1 for fn in analyzer.functions if fn.param_count > self.max_params)
+            srp_lines = sum(1 for fn in functions if fn.line_count > self.max_lines)
+            srp_comp = sum(1 for fn in functions if fn.complexity > self.max_complexity)
+            srp_params = sum(1 for fn in functions if fn.param_count > self.max_params)
 
             self.file_reports[rel_path] = FileReport(
                 file_path=rel_path,
                 total_lines=total_lines,
-                function_metrics=analyzer.functions,
+                function_metrics=functions,
                 class_metrics=analyzer.classes,
                 srp_line_violations=srp_lines,
                 srp_complexity_violations=srp_comp,
@@ -677,7 +795,7 @@ def format_text_output(scanner: ProjectScanner, top_n: int, summary_only: bool =
     lines.append(f"Root Scanned: {scanner.root_path}")
     lines.append(f"Thresholds: Max Lines={scanner.max_lines} | Max Complexity={scanner.max_complexity} | Min Dup Lines={scanner.min_duplicate_lines}")
     lines.append("-" * 80)
-    lines.append(f"Total Python Files:       {summary['total_files']:<6} | Project Health Score: {summary['health_score']}%")
+    lines.append(f"Total Source Files:       {summary['total_files']:<6} | Project Health Score: {summary['health_score']}%")
     lines.append(f"Total Functions Analyzed: {summary['total_functions']:<6} | Clean Functions:      {summary['clean_functions']}")
     lines.append(f"SRP Line Count Violations: {summary['srp_line_violations']:<5} (>{scanner.max_lines} lines)")
     lines.append(f"SRP Complexity Violations: {summary['srp_complexity_violations']:<5} (CC > {scanner.max_complexity})")
@@ -773,8 +891,8 @@ def format_markdown_output(scanner: ProjectScanner, top_n: int, summary_only: bo
     lines.append("| Metric | Value | Status / Note |")
     lines.append("|---|---|---|")
     lines.append(f"| **Project Health Score** | **{summary['health_score']}%** | Clean functions ratio |")
-    lines.append(f"| Total Python Files | `{summary['total_files']}` | Analyzed |")
-    lines.append(f"| Total Functions | `{summary['total_functions']}` | AST Parsed |")
+    lines.append(f"| Total Source Files | `{summary['total_files']}` | Analyzed |")
+    lines.append(f"| Total Functions | `{summary['total_functions']}` | Parsed |")
     lines.append(f"| SRP Line Violations | `{summary['srp_line_violations']}` | Functions > {scanner.max_lines} lines |")
     lines.append(f"| SRP Complexity Violations | `{summary['srp_complexity_violations']}` | Cyclomatic Complexity > {scanner.max_complexity} |")
     lines.append(f"| DRY Duplicate Blocks | `{summary['duplicate_blocks_count']}` | Blocks with {summary['duplicate_block_occurrences']} total locations |")
@@ -817,7 +935,7 @@ def format_markdown_output(scanner: ProjectScanner, top_n: int, summary_only: bo
             for occ in dup.occurrences:
                 full_link = f"file://{scanner.root_path / occ.file_path}#L{occ.start_line}-L{occ.end_line}"
                 lines.append(f"- [`{occ.file_path}:L{occ.start_line}-L{occ.end_line}`]({full_link}) ({occ.line_count} lines)")
-            lines.append("\n```python")
+            lines.append(f"\n```{LANGUAGE_EXTENSIONS.get(Path(dup.occurrences[0].file_path).suffix, '')}")
             lines.append(dup.sample_content.strip())
             lines.append("```\n")
 
@@ -855,6 +973,8 @@ def format_json_output(scanner: ProjectScanner, top_n: int) -> str:
             "max_params": scanner.max_params,
             "min_duplicate_lines": scanner.min_duplicate_lines,
             "exclude_tests": scanner.exclude_tests,
+            "languages": sorted(scanner.languages),
+            "skip_view_builders": scanner.skip_view_builders,
         },
         "summary": summary,
         "hotspot_files": hotspots,
@@ -868,7 +988,7 @@ def format_json_output(scanner: ProjectScanner, top_n: int) -> str:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Scan Python project for SRP & DRY refactoring opportunities."
+        description="Scan a Python or Swift project for SRP & DRY refactoring opportunities."
     )
     parser.add_argument(
         "path",
@@ -930,6 +1050,18 @@ def main():
         help="Output format: text (terminal tables), markdown, or json (default: text)",
     )
     parser.add_argument(
+        "--lang",
+        choices=["auto", "python", "swift"],
+        default="auto",
+        help="Language to scan: auto (every supported file), python or swift (default: auto)",
+    )
+    parser.add_argument(
+        "--skip-view-builders",
+        action="store_true",
+        help="Swift: leave SwiftUI bodies and other `some View` builders out of the SRP metrics "
+        "(they're still checked for duplicates)",
+    )
+    parser.add_argument(
         "--summary-only",
         action="store_true",
         help="Show only executive summary and hotspot files",
@@ -950,6 +1082,8 @@ def main():
         exclude_patterns=args.exclude,
         exclude_tests=args.exclude_tests,
         only_tests=args.only_tests,
+        languages=None if args.lang == "auto" else [args.lang],
+        skip_view_builders=args.skip_view_builders,
     )
 
     scanner.scan()

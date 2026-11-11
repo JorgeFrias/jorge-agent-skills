@@ -55,9 +55,11 @@ graph TD
 
 ## Companion Scripts
 
-This skill bundles two AST utilities inside its own directory:
+This skill bundles two utilities inside its own directory. Both handle **Python** (`ast`) and **Swift** (`.swift` files, parsed by the dependency-free [swift_analyzer.py](./scripts/swift_analyzer.py)):
 - [scan_project.py](./scripts/scan_project.py) — project-wide SRP & DRY hotspot scanner
 - [measure_function_lengths.py](./scripts/measure_function_lengths.py) — per-file/per-directory line count profiler
+
+Swift notes: functions are `func`, `init`, `deinit`, `subscript` and computed properties; complexity counts `if`/`guard`/`for`/`while`, switch `case`s, `catch`, `&&`, `||`, `??` and the ternary. Use `--lang swift` to skip other languages, `--skip-view-builders` to leave SwiftUI bodies and other `some View` builders out of the SRP numbers (they're still checked for duplicates), and `--min-duplicate-lines 4` to catch short repeated SwiftUI blocks.
 
 In the commands below, replace `<skill-dir>` with the directory containing this `SKILL.md` (for example, `~/.claude/skills/code-refactor-srp-dry` in Claude Code or `~/.gemini/config/skills/code-refactor-srp-dry` in Antigravity).
 
@@ -83,11 +85,14 @@ python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --exclude-tests --form
 
 # Programmatic JSON output for tool integration
 python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --format json
+
+# Swift / iOS app, lenient on SwiftUI bodies, catching short view duplicates
+python3 <skill-dir>/scripts/scan_project.py App/ --lang swift --exclude-tests --skip-view-builders --min-duplicate-lines 4
 ```
 
 ### 2. Metrics & Detection Capabilities
 
-The project scanner computes multi-dimensional health metrics across every Python file:
+The project scanner computes multi-dimensional health metrics across every Python and Swift file:
 
 | Metric | Target / Threshold | Why It Matters |
 |---|---|---|

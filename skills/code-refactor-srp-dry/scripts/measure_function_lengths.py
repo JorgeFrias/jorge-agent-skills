@@ -2,12 +2,13 @@
 """
 measure_function_lengths.py
 
-AST-based utility to measure function, method, and class line counts in Python files.
+Utility to measure function, method, and class line counts in Python (`ast`) and Swift (swift_analyzer.py) files.
 Flags functions exceeding a configurable threshold (default: 25 lines) to assist in
 identifying Single Responsibility Principle (SRP) violations.
 
 Usage:
     python measure_function_lengths.py path/to/file.py [--max-lines 25]
+    python measure_function_lengths.py path/to/File.swift [--max-lines 25]
 """
 
 import ast
@@ -16,19 +17,38 @@ import sys
 from pathlib import Path
 
 
+def _python_functions(content: str, file_path: Path) -> list:
+    tree = ast.parse(content, filename=str(file_path))
+    return [
+        (node.name, node.lineno, node.end_lineno, (node.end_lineno - node.lineno) + 1)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    ]
+
+
+def _swift_functions(content: str) -> list:
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    from swift_analyzer import SwiftFileAnalyzer
+
+    analyzer = SwiftFileAnalyzer(content).analyze()
+    return [
+        (f"{fn.parent}.{fn.name}" if fn.parent else fn.name, fn.start_line, fn.end_line, fn.line_count)
+        for fn in analyzer.functions
+    ]
+
+
 def analyze_file(file_path: Path, max_lines: int = 25) -> int:
     try:
         content = file_path.read_text(encoding="utf-8")
-        tree = ast.parse(content, filename=str(file_path))
+        if file_path.suffix == ".swift":
+            functions = _swift_functions(content)
+        else:
+            functions = _python_functions(content, file_path)
     except Exception as e:
         print(f"Error parsing {file_path}: {e}", file=sys.stderr)
         return 1
-
-    functions = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            length = (node.end_lineno - node.lineno) + 1
-            functions.append((node.name, node.lineno, node.end_lineno, length))
 
     # Sort by start line number
     functions.sort(key=lambda x: x[1])
@@ -43,7 +63,7 @@ def analyze_file(file_path: Path, max_lines: int = 25) -> int:
         if length > max_lines:
             status = f"EXCEEDS ({length} > {max_lines})"
             violations += 1
-        print(f"{name:<42} {length:<8} {f'L{start}-L{end}':<15} {status}")
+        print(f"{name[:41]:<42} {length:<8} {f'L{start}-L{end}':<15} {status}")
 
     print("-" * 75)
     print(f"Total Functions: {len(functions)} | Functions Exceeding {max_lines} Lines: {violations}\n")
@@ -66,7 +86,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Analyze function line counts for SRP compliance across files or directories."
     )
-    parser.add_argument("path", type=Path, help="Path to Python file or directory to analyze")
+    parser.add_argument("path", type=Path, help="Path to a Python or Swift file, or a directory to analyze")
     parser.add_argument("--max-lines", type=int, default=25, help="Line count threshold (default: 25)")
     args = parser.parse_args()
 
