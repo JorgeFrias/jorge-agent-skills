@@ -31,6 +31,7 @@ import fnmatch
 import json
 import os
 import re
+import subprocess
 import sys
 from collections import defaultdict
 from dataclasses import dataclass, field, asdict
@@ -63,6 +64,7 @@ DEFAULT_IGNORED_DIRS = {
     "dist",
     ".gemini",
     ".agent",
+    ".claude",  # agent worktrees live in .claude/worktrees/ and duplicate the whole project
     "versions",  # Alembic migrations
     "docker-volume-db",
     "test-results",
@@ -131,6 +133,9 @@ class FunctionCoverage:
     deficit_score: float = 0.0
     status: str = "UNTESTED"  # UNTESTED, PARTIALLY_TESTED, TESTED
     flags: List[str] = field(default_factory=list)
+    is_private: bool = False
+    covered_via: List[str] = field(default_factory=list)  # tested callers that reach this function
+    executed_coverage: Optional[float] = None  # line coverage from --xcresult, 0.0-1.0
 
     @property
     def display_name(self) -> str:
@@ -371,6 +376,51 @@ class TestSuiteAnalyzer(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+class ExecutedCoverage:
+    """Per-function line coverage from an Xcode result bundle (`xcrun xccov view --report --json`)."""
+
+    def __init__(self, report: Any):
+        self._by_path: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        self._by_name: Dict[str, List[str]] = defaultdict(list)
+        targets = report.get("targets", []) if isinstance(report, dict) else report
+        for target in targets:
+            for entry in target.get("files", []):
+                path = os.path.realpath(entry.get("path", ""))
+                if path not in self._by_path:
+                    self._by_name[os.path.basename(path)].append(path)
+                self._by_path[path].extend(entry.get("functions", []))
+
+    @classmethod
+    def load(cls, path: str) -> "ExecutedCoverage":
+        """Accepts an `.xcresult` bundle, or the JSON `xccov view --report --json` already produced."""
+        if path.endswith(".json"):
+            with open(path, "r", encoding="utf-8") as f:
+                return cls(json.load(f))
+        result = subprocess.run(
+            ["xcrun", "xccov", "view", "--report", "--json", path], capture_output=True, text=True, check=False
+        )
+        if result.returncode != 0:
+            raise RuntimeError(result.stderr.strip() or f"xccov could not read {path}")
+        return cls(json.loads(result.stdout))
+
+    def lookup(self, file_path: str, start_line: int, end_line: int) -> Optional[float]:
+        """Line coverage of the function declared at `start_line`, matched by path, or by file name when the
+        bundle was built from another checkout. Closures are reported separately by xccov and are skipped."""
+        path = os.path.realpath(file_path)
+        functions = self._by_path.get(path)
+        if functions is None:
+            same_name = self._by_name.get(os.path.basename(path), [])
+            if len(same_name) != 1:
+                return None
+            functions = self._by_path[same_name[0]]
+        values = [
+            fn.get("lineCoverage", 0.0) for fn in functions
+            if start_line - 3 <= fn.get("lineNumber", -1) <= min(end_line, start_line + 1)
+            and "closure #" not in fn.get("name", "")
+        ]
+        return round(max(values), 3) if values else None
+
+
 class CodebaseCoverageScanner:
     """Orchestrates scanning of production modules and cross-referencing with test suites."""
 
@@ -381,20 +431,51 @@ class CodebaseCoverageScanner:
         ignored_dirs: Optional[Set[str]] = None,
         lang: str = "auto",
         skip_view_builders: bool = False,
+        executed_coverage: Optional["ExecutedCoverage"] = None,
     ):
         self.target_path = Path(target_path)
         self.tests_dir = Path(tests_dir) if tests_dir else None
         self.ignored_dirs = ignored_dirs or DEFAULT_IGNORED_DIRS
         self.languages = set(LANGUAGE_EXTENSIONS.values()) if lang == "auto" else {lang}
         self.skip_view_builders = skip_view_builders
+        self.executed_coverage = executed_coverage
         self.test_inventory: List[TestFunctionInfo] = []
         self.file_coverages: List[FileCoverage] = []
+        # Filled while reading files, resolved in _finalize once every function is known.
+        self._files: List[Tuple[Path, int, List[FunctionCoverage]]] = []
+        self._direct_tests: Dict[int, List[TestFunctionInfo]] = {}
+        self._callees: Dict[int, Set[Tuple[Optional[str], str, bool]]] = {}
+        self._endpoints: Dict[int, bool] = {}
 
     def scan(self) -> List[FileCoverage]:
         """Perform full scan and return catalog of FileCoverage metrics."""
         self._index_test_suite()
         self._analyze_production_code()
+        self._finalize()
         return self.file_coverages
+
+    # MARK: File discovery
+
+    def _skip_dir(self, directory: Path) -> bool:
+        """Ignored names, Xcode bundles, and nested repositories: a `.git` file or folder below the walk root
+        marks another worktree, clone or submodule whose files would duplicate or pollute this project's."""
+        name = directory.name
+        if name in self.ignored_dirs or name.endswith(IGNORED_DIR_SUFFIXES):
+            return True
+        return (directory / ".git").exists()
+
+    def _iter_files(self, root: Path, extension: str):
+        """Yields (path, root) for files with `extension` under `root`, pruning skipped directories."""
+        if root.is_file():
+            if root.suffix == extension:
+                yield root, root.parent
+            return
+        for dirpath, dirnames, filenames in os.walk(root):
+            base = Path(dirpath)
+            dirnames[:] = sorted(d for d in dirnames if not self._skip_dir(base / d))
+            for filename in sorted(filenames):
+                if filename.endswith(extension):
+                    yield base / filename, root
 
     def _index_test_suite(self) -> None:
         """Scan all test files in the project to index test functions, assertions, and calls."""
@@ -409,10 +490,9 @@ class CodebaseCoverageScanner:
         roots = [self.tests_dir] if self.tests_dir and self.tests_dir.exists() else [Path("."), self.target_path]
         seen: Set[Path] = set()
         for root in roots:
-            paths = [root] if root.is_file() else root.rglob("*.swift")
-            for path in paths:
+            for path, walk_root in self._iter_files(root, ".swift"):
                 resolved = path.resolve()
-                if resolved in seen or self._should_ignore_file(path):
+                if resolved in seen or self._should_ignore_file(path, root=walk_root):
                     continue
                 if not (self.tests_dir or self._is_swift_test_file(path)):
                     continue
@@ -455,8 +535,8 @@ class CodebaseCoverageScanner:
                     search_roots.append(cand_path)
 
         for root in search_roots:
-            for py_path in root.rglob("*.py"):
-                if self._should_ignore_file(py_path):
+            for py_path, walk_root in self._iter_files(root, ".py"):
+                if self._should_ignore_file(py_path, root=walk_root):
                     continue
                 try:
                     with open(py_path, "r", encoding="utf-8", errors="replace") as f:
@@ -481,8 +561,8 @@ class CodebaseCoverageScanner:
                 if lang not in self.languages:
                     continue
                 bucket = swift_files if lang == "swift" else py_files
-                for path in self.target_path.rglob(f"*{ext}"):
-                    if not self._should_ignore_file(path, is_production=True):
+                for path, walk_root in self._iter_files(self.target_path, ext):
+                    if not self._should_ignore_file(path, is_production=True, root=walk_root):
                         bucket.append(path)
 
         for swift_path in sorted(swift_files):
@@ -490,7 +570,7 @@ class CodebaseCoverageScanner:
                 content = swift_path.read_text(encoding="utf-8", errors="replace")
             except OSError:
                 continue
-            self.file_coverages.append(self._analyze_swift_file(swift_path, content))
+            self._analyze_swift_file(swift_path, content)
 
         for py_path in sorted(py_files):
             try:
@@ -501,10 +581,9 @@ class CodebaseCoverageScanner:
             except (SyntaxError, UnicodeDecodeError):
                 continue
 
-            file_cov = self._analyze_file(py_path, tree, len(lines))
-            self.file_coverages.append(file_cov)
+            self._analyze_file(py_path, tree, len(lines))
 
-    def _analyze_swift_file(self, file_path: Path, content: str) -> FileCoverage:
+    def _analyze_swift_file(self, file_path: Path, content: str) -> None:
         functions = [
             self._build_coverage(
                 file_path=file_path,
@@ -519,12 +598,14 @@ class CodebaseCoverageScanner:
                 guard_boundary_count=m.guard_boundary_count,
                 raises_count=m.raises_count,
                 raised_exceptions=m.raised_exceptions,
+                is_private=m.is_private,
+                callees=m.callees,
             )
             for m in swift_coverage.analyze_production_file(content, self.skip_view_builders)
         ]
-        return self._aggregate_file(file_path, len(content.splitlines()), functions)
+        self._files.append((file_path, len(content.splitlines()), functions))
 
-    def _analyze_file(self, file_path: Path, tree: ast.AST, total_lines: int) -> FileCoverage:
+    def _analyze_file(self, file_path: Path, tree: ast.AST, total_lines: int) -> None:
         functions: List[FunctionCoverage] = []
 
         for node in tree.body:
@@ -537,7 +618,7 @@ class CodebaseCoverageScanner:
                         fn_cov = self._inspect_function(file_path, item, parent_class=node.name)
                         functions.append(fn_cov)
 
-        return self._aggregate_file(file_path, total_lines, functions)
+        self._files.append((file_path, total_lines, functions))
 
     def _aggregate_file(self, file_path: Path, total_lines: int, functions: List[FunctionCoverage]) -> FileCoverage:
         tested_count = sum(1 for f in functions if f.status == "TESTED")
@@ -586,7 +667,29 @@ class CodebaseCoverageScanner:
             is_endpoint=is_endpoint,
             endpoint_path=endpoint_path,
             endpoint_method=endpoint_method,
+            is_private=node.name.startswith("_") and not node.name.endswith("__"),
+            callees=self._python_callees(node),
         )
+
+    @staticmethod
+    def _python_callees(node: Any) -> Set[Tuple[Optional[str], str, bool]]:
+        """Same shape as swift_coverage callees: `helper()`, `self.helper()`, `self.prop`, `Store.load()`."""
+        found: Set[Tuple[Optional[str], str, bool]] = set()
+        called_attrs = set()
+        for child in ast.walk(node):
+            if isinstance(child, ast.Call):
+                func = child.func
+                if isinstance(func, ast.Name):
+                    found.add((None, func.id, True))
+                elif isinstance(func, ast.Attribute):
+                    called_attrs.add(id(func))
+                    owner = func.value.id if isinstance(func.value, ast.Name) else "?"
+                    found.add(("self" if owner in ("self", "cls") else owner, func.attr, True))
+        for child in ast.walk(node):
+            if isinstance(child, ast.Attribute) and id(child) not in called_attrs and isinstance(child.value, ast.Name):
+                if child.value.id in ("self", "cls"):
+                    found.add(("self", child.attr, False))  # property access
+        return found
 
     def _build_coverage(
         self,
@@ -605,42 +708,13 @@ class CodebaseCoverageScanner:
         is_endpoint: bool = False,
         endpoint_path: Optional[str] = None,
         endpoint_method: Optional[str] = None,
+        is_private: bool = False,
+        callees: Optional[Set[Tuple[Optional[str], str, bool]]] = None,
     ) -> FunctionCoverage:
-        """Language-independent part: match tests, classify, score."""
+        """Language-independent part: records metrics and directly matched tests. Status and score come in
+        _finalize, once tests can be credited through callers."""
         line_count = max(1, end_line - start_line + 1)
-
-        # Associate tests
-        matched_tests = self._find_matching_tests(file_path, name, parent_class, endpoint_path)
-        test_names = [t.test_name for t in matched_tests]
-        total_assertions = sum(t.assertion_count for t in matched_tests)
-        has_error_test = any(t.has_pytest_raises for t in matched_tests)
-        has_boundary_test = any(t.is_parametrized for t in matched_tests)
-
-        # Compute status
-        status, flags = self._classify_status(
-            matched_tests,
-            branches_count,
-            total_assertions,
-            raises_count,
-            has_error_test,
-            guard_null_count,
-            guard_boundary_count,
-            has_boundary_test,
-        )
-
-        # Compute Test Deficit Score (TDS)
-        deficit = self._calculate_deficit_score(
-            file_path=str(file_path),
-            line_count=line_count,
-            complexity=complexity,
-            branch_count=branches_count,
-            test_count=len(matched_tests),
-            assertion_count=total_assertions,
-            is_endpoint=is_endpoint,
-            status=status,
-        )
-
-        return FunctionCoverage(
+        fc = FunctionCoverage(
             file_path=str(file_path),
             function_name=name,
             start_line=start_line,
@@ -658,15 +732,129 @@ class CodebaseCoverageScanner:
             guard_boundary_count=guard_boundary_count,
             raises_count=raises_count,
             raised_exceptions=raised_exceptions,
-            associated_tests=test_names,
-            test_count=len(matched_tests),
-            assertion_count=total_assertions,
-            has_error_test=has_error_test,
-            has_boundary_test=has_boundary_test,
-            deficit_score=deficit,
-            status=status,
-            flags=flags,
+            is_private=is_private,
         )
+        self._direct_tests[id(fc)] = self._find_matching_tests(file_path, name, parent_class, endpoint_path)
+        self._callees[id(fc)] = callees or set()
+        self._endpoints[id(fc)] = is_endpoint
+        return fc
+
+    # MARK: Finalize: credit through callers, reconcile with executed coverage, classify, score
+
+    def _finalize(self) -> None:
+        functions = [fc for _, _, fns in self._files for fc in fns]
+        inherited = self._propagate_through_callers(functions)
+        for fc in functions:
+            direct = self._direct_tests[id(fc)]
+            via = inherited.get(id(fc), {})
+            tests = direct or self._unique_tests(t for tests in via.values() for t in tests)
+            fc.covered_via = [] if direct else sorted(via)
+            fc.associated_tests = [t.test_name for t in tests]
+            fc.test_count = len(tests)
+            fc.assertion_count = sum(t.assertion_count for t in tests)
+            fc.has_error_test = any(t.has_pytest_raises for t in tests)
+            fc.has_boundary_test = any(t.is_parametrized for t in tests)
+            fc.status, fc.flags = self._classify_status(
+                tests, fc.branches_count, fc.assertion_count, fc.raises_count, fc.has_error_test,
+                fc.guard_null_count, fc.guard_boundary_count, fc.has_boundary_test,
+            )
+            if tests and not direct:
+                fc.flags.append("COVERED_VIA_CALLERS")
+                if not fc.is_private:
+                    # Public API should have its own test; reaching it through a caller is only partial.
+                    fc.flags.append("NO_DIRECT_TEST")
+                    if fc.status == "TESTED":
+                        fc.status = "PARTIALLY_TESTED"
+            self._apply_executed_coverage(fc)
+            fc.deficit_score = self._calculate_deficit_score(
+                file_path=fc.file_path,
+                line_count=fc.line_count,
+                complexity=fc.complexity,
+                branch_count=fc.branches_count,
+                test_count=fc.test_count,
+                assertion_count=fc.assertion_count,
+                is_endpoint=self._endpoints[id(fc)],
+                status=fc.status,
+                executed_coverage=fc.executed_coverage,
+            )
+        self.file_coverages = [self._aggregate_file(path, lines, fns) for path, lines, fns in self._files]
+
+    @staticmethod
+    def _unique_tests(tests) -> List[TestFunctionInfo]:
+        seen, result = set(), []
+        for t in tests:
+            key = (t.file_path, t.test_name, t.start_line)
+            if key not in seen:
+                seen.add(key)
+                result.append(t)
+        return result
+
+    def _propagate_through_callers(self, functions: List[FunctionCoverage]) -> Dict[int, Dict[str, List[TestFunctionInfo]]]:
+        """For every function without a direct test, the tested callers that reach it (transitively) and their
+        tests: {id(fc): {caller display name: tests}}."""
+        by_name: Dict[str, List[FunctionCoverage]] = defaultdict(list)
+        for fc in functions:
+            by_name[fc.function_name].append(fc)
+        reach_tests: Dict[int, List[TestFunctionInfo]] = {id(fc): self._direct_tests[id(fc)] for fc in functions}
+        inherited: Dict[int, Dict[str, List[TestFunctionInfo]]] = {}
+        queue = [fc for fc in functions if reach_tests[id(fc)]]
+        while queue:
+            caller = queue.pop()
+            for qualifier, name, is_call in self._callees[id(caller)]:
+                for target in self._resolve_callee(caller, qualifier, name, is_call, by_name):
+                    if target is caller or self._direct_tests[id(target)]:
+                        continue
+                    via = inherited.setdefault(id(target), {})
+                    if caller.display_name in via:
+                        continue
+                    via[caller.display_name] = reach_tests[id(caller)]
+                    reach_tests[id(target)] = self._unique_tests(t for ts in via.values() for t in ts)
+                    queue.append(target)
+        return inherited
+
+    @staticmethod
+    def _resolve_callee(
+        caller: FunctionCoverage,
+        qualifier: Optional[str],
+        name: str,
+        is_call: bool,
+        by_name: Dict[str, List[FunctionCoverage]],
+    ) -> List[FunctionCoverage]:
+        """Conservative resolution: same type first, then same file, then a project-wide unique name."""
+        owner = caller.parent_class
+        if is_call and qualifier is None and name[:1].isupper():
+            # `Cart(...)`: the type's initializer (Swift `init`, Python `__init__`)
+            return [
+                fc for key in ("init", "__init__") for fc in by_name.get(key, [])
+                if fc.parent_class and fc.parent_class.split(".")[-1] == name
+            ]
+        candidates = by_name.get(name, [])
+        if not candidates:
+            return []
+        if qualifier in (None, "self", "Self"):
+            same_type = [fc for fc in candidates if owner and fc.parent_class == owner]
+            if same_type or not is_call:
+                return same_type
+            same_file = [fc for fc in candidates if fc.file_path == caller.file_path and not fc.parent_class]
+            if same_file:
+                return same_file
+        elif qualifier[:1].isupper():  # `Store.load()`: static member of a named type
+            return [fc for fc in candidates if fc.parent_class and fc.parent_class.split(".")[-1] == qualifier]
+        return candidates if len(candidates) == 1 else []
+
+    def _apply_executed_coverage(self, fc: FunctionCoverage) -> None:
+        """--xcresult: what the tests actually executed overrides what static matching guessed."""
+        if self.executed_coverage is None:
+            return
+        fc.executed_coverage = self.executed_coverage.lookup(fc.file_path, fc.start_line, fc.end_line)
+        if fc.executed_coverage is None:
+            return
+        if fc.executed_coverage > 0 and fc.status == "UNTESTED" and "ZERO_ASSERTIONS" not in fc.flags:
+            fc.status = "PARTIALLY_TESTED"
+            fc.flags = [f for f in fc.flags if f != "UNTESTED"] + ["EXECUTED_ONLY"]
+        elif fc.executed_coverage == 0 and fc.status != "UNTESTED":
+            fc.status = "UNTESTED"
+            fc.flags.append("NOT_EXECUTED")
 
     def _find_matching_tests(
         self,
@@ -784,6 +972,7 @@ class CodebaseCoverageScanner:
         assertion_count: int,
         is_endpoint: bool,
         status: str,
+        executed_coverage: Optional[float] = None,
     ) -> float:
         """
         Compute Test Deficit Score (TDS):
@@ -811,6 +1000,8 @@ class CodebaseCoverageScanner:
             mitigation = min(0.60, 0.15 + (assertion_count * 0.05) + (test_count * 0.08))
         else:
             mitigation = 0.0
+        if executed_coverage is not None:
+            mitigation = max(mitigation, 0.8 * executed_coverage)
 
         tds = max(0.0, raw_deficit * (1.0 - mitigation) * multiplier)
         return round(tds, 1)
@@ -845,11 +1036,16 @@ class CodebaseCoverageScanner:
                 count -= 1
         return max(0, count)
 
-    def _should_ignore_file(self, path: Path, is_production: bool = False) -> bool:
-        parts = set(path.parts)
+    def _should_ignore_file(self, path: Path, is_production: bool = False, root: Optional[Path] = None) -> bool:
+        """Directory rules apply below `root`, so a target that itself sits in `.claude/worktrees/x` still scans."""
+        try:
+            relative = path.relative_to(root) if root is not None else path
+        except ValueError:
+            relative = path
+        parts = set(relative.parts)
         if any(ignored in parts for ignored in self.ignored_dirs):
             return True
-        if any(part.endswith(IGNORED_DIR_SUFFIXES) for part in path.parts):
+        if any(part.endswith(IGNORED_DIR_SUFFIXES) for part in relative.parts):
             return True
         for pattern in DEFAULT_IGNORED_FILE_PATTERNS:
             if fnmatch.fnmatch(path.name, pattern):
@@ -907,6 +1103,10 @@ def format_text_output(file_coverages: List[FileCoverage], top: int = 15) -> str
             f"{f.deficit_score:<7.1f} {f.status:<16} {f.complexity:<4} {f.branches_count:<9} {f.assertion_count:<8} {f.display_name}{flag_str}"
         )
         lines.append(f"       --> {loc}")
+        if f.covered_via:
+            lines.append(f"       via: {', '.join(f.covered_via[:3])}{' ...' if len(f.covered_via) > 3 else ''}")
+        if f.executed_coverage is not None:
+            lines.append(f"       executed: {f.executed_coverage * 100:.0f}% of lines (xcresult)")
 
     lines.append("=" * 78)
     return "\n".join(lines)
@@ -945,13 +1145,20 @@ def format_markdown_output(file_coverages: List[FileCoverage], top: int = 20) ->
 
     md.append(f"## Top {min(top, len(hotspots))} Test Deficit Hotspots\n")
     md.append("Hotspots are ranked by **Test Deficit Score (TDS)** combining cyclomatic complexity, branch points, exception raises, and missing assertions:\n")
-    md.append("| TDS Score | Status | CC | Branches | Asserts | Function | File & Line | Blindspots |")
-    md.append("|---|---|---|---|---|---|---|---|")
+    has_exec = any(f.executed_coverage is not None for f in all_functions)
+    exec_head, exec_rule = (" Executed |", "---|") if has_exec else ("", "")
+    md.append(f"| TDS Score | Status | CC | Branches | Asserts |{exec_head} Function | File & Line | Blindspots |")
+    md.append(f"|---|---|---|---|---|{exec_rule}---|---|---|")
 
     for f in hotspots:
         flags_badges = " ".join(f"`{fl}`" for fl in f.flags) if f.flags else "`NONE`"
+        if f.covered_via:
+            flags_badges += " via " + ", ".join(f"`{c}`" for c in f.covered_via[:3])
+        exec_cell = ""
+        if has_exec:
+            exec_cell = f" {f.executed_coverage * 100:.0f}% |" if f.executed_coverage is not None else " - |"
         md.append(
-            f"| **{f.deficit_score:.1f}** | `{f.status}` | {f.complexity} | {f.branches_count} | {f.assertion_count} | `{f.display_name}` | `{f.file_path}:{f.start_line}` | {flags_badges} |"
+            f"| **{f.deficit_score:.1f}** | `{f.status}` | {f.complexity} | {f.branches_count} | {f.assertion_count} |{exec_cell} `{f.display_name}` | `{f.file_path}:{f.start_line}` | {flags_badges} |"
         )
 
     md.append("\n---\n")
@@ -1011,6 +1218,12 @@ def main():
         help="Language to scan: auto (every supported file), python or swift (default: auto)",
     )
     parser.add_argument(
+        "--xcresult",
+        default=None,
+        help="Xcode result bundle (.xcresult, from a run with code coverage on) or its `xccov view --report --json` "
+        "output; reconciles static matching with what the tests actually executed",
+    )
+    parser.add_argument(
         "--skip-view-builders",
         action="store_true",
         help="Swift: leave SwiftUI `body` and other `some View` builders out of the report",
@@ -1018,11 +1231,20 @@ def main():
 
     args = parser.parse_args()
 
+    executed = None
+    if args.xcresult:
+        try:
+            executed = ExecutedCoverage.load(args.xcresult)
+        except (OSError, RuntimeError, json.JSONDecodeError) as e:
+            print(f"Error reading --xcresult: {e}", file=sys.stderr)
+            sys.exit(1)
+
     scanner = CodebaseCoverageScanner(
         target_path=args.target,
         tests_dir=args.tests_dir,
         lang=args.lang,
         skip_view_builders=args.skip_view_builders,
+        executed_coverage=executed,
     )
     results = scanner.scan()
 

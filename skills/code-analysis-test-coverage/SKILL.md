@@ -68,12 +68,13 @@ This skill bundles two AST analysis utilities inside its own directory:
 Swift files are parsed by the dependency-free [swift_coverage.py](./scripts/swift_coverage.py) and [swift_analyzer.py](./scripts/swift_analyzer.py) (shared with `code-refactor-srp-dry`; keep both copies identical). Swift notes:
 - **Units**: `func`, `init`, `subscript` and computed properties of types, plus top-level functions. Local functions and `deinit` are left out.
 - **Tests**: XCTest `test*` methods (`XCTAssert*`, `XCTFail`, `XCTUnwrap`; `XCTAssertThrowsError` is the error-path test) and Swift Testing `@Test` functions (`#expect`, `#require`; `#expect(throws:)` is the error-path test, `@Test(arguments: ...)` is the parametrized matrix that clears `[MISSING_EDGE_CASES]`).
-- **Test discovery**: without `--tests-dir`, any `*Tests.swift` / `*Test.swift` file or file inside a `*Tests/` folder (`MyAppTests/`, `MyAppUITests/`, SwiftPM `Tests/`) under the working directory or target. Run from the repository root.
+- **Test discovery**: without `--tests-dir`, any `*Tests.swift` / `*Test.swift` file or file inside a `*Tests/` folder (`MyAppTests/`, `MyAppUITests/`, SwiftPM `Tests/`) under the working directory or target. Run from the repository root. Discovery never descends into `.claude/` or into a folder with its own `.git` (agent worktrees, other clones, submodules), whose copies would multiply every test count; pass `--tests-dir` to pin the location exactly.
 - **Matching**: camelCase names (`testDiscountedThrowsWhenEmpty`), calls and member access (`sut.total`), and for `init`, construction of the type (`Cart(...)`).
 - **Guards**: optional binding (`if let`/`guard let`), `== nil`, `.isEmpty`, `== 0`, `== ""`, and spaced `<`, `<=`, `>`, `>=` (generic `<T>` is ignored). `throw` statements are the raises.
 - Use `--lang swift` to skip other languages and `--skip-view-builders` to leave SwiftUI `body` and other `some View` builders out (they are usually covered by UI or snapshot tests).
-- **Schema generation**: for a `.swift` file, `propose_test_schema.py` emits Swift Testing code (`@Test`, `#expect`, `@Test(arguments:)`) by default, or XCTest with `--swift-style xctest` (the matrix becomes a loop over a case table). Calls use the real argument labels, `try`/`await` as the signature requires, `Type(...)` for `init` and plain member access for computed properties. Values it can't know are Xcode placeholders (`<#Int#>`, `<#Cart instance#>`), which Xcode highlights so you can tab through and fill them. `@testable import` uses `--module`, or a guess from the path (`MyApp/...`, or `Sources/<Target>/...`). `--function` accepts `name` or `Type.name`.
-- This is static matching, not executed coverage. For line coverage of a Swift app, use Xcode's report (`xcodebuild test -enableCodeCoverage YES` then `xcrun xccov view --report`).
+- **Schema generation**: for a `.swift` file, `propose_test_schema.py` emits Swift Testing code (`@Test`, `#expect`, `@Test(arguments:)`) by default, or XCTest with `--swift-style xctest` (the matrix becomes a loop over a case table). Calls use the real argument labels, `try`/`await` as the signature requires, `Type(...)` for `init` and plain member access for computed properties. Values it can't know are Xcode placeholders (`<#Int#>`, `<#Cart instance#>`), which Xcode highlights so you can tab through and fill them. `@testable import` uses `--module`, or a guess from the layout: SwiftPM `Sources/<Target>/`, the folder named like the `.xcodeproj` beside it (`App/PasswordManager.xcodeproj` + `App/PasswordManager/...` gives `PasswordManager`), else the folder next to any `.xcodeproj`. `--function` accepts `name` or `Type.name`.
+- **Private members** are never proposed: `@testable import` reaches `internal`, not `private`, so they are tested through their callers.
+- **Functions without arguments** (`returnAllCards()`, computed properties) get a state-based plan instead of input-based tiers: populated state, an unreadable entry, empty state, and a matrix whose rows build instances through `@Sendable` closures (`{ @Sendable in <#Database empty#> }`), so class types work under Swift 6.
 
 In the commands below, replace `<skill-dir>` with the directory containing this `SKILL.md` (for example, `~/.claude/skills/code-analysis-test-coverage` in Claude Code or `~/.gemini/config/skills/code-analysis-test-coverage` in Antigravity).
 
@@ -100,9 +101,24 @@ python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format markdow
 # Programmatic JSON output for tool integration
 python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format json
 
+# Swift: reconcile with Xcode's executed coverage
+xcodebuild test -scheme <Scheme> -destination '<destination>' -enableCodeCoverage YES -resultBundlePath build/Tests.xcresult
+python3 <skill-dir>/scripts/scan_test_coverage.py MyApp/ --lang swift --skip-view-builders --xcresult build/Tests.xcresult
+
 # Swift / iOS app (run from the repo root so sibling MyAppTests/ is found)
 python3 <skill-dir>/scripts/scan_test_coverage.py MyApp/ --lang swift --skip-view-builders --top 15
 ```
+
+### Credit Through Callers & Executed Coverage
+
+Static matching only sees what a test calls directly, so after matching the scanner credits functions reached from tested functions (transitively, resolving calls conservatively: same type, then same file, then a project-wide unique name):
+- `[COVERED_VIA_CALLERS]`: no direct test, but a tested caller reaches it; the report lists the callers (`via: ...`) and the function inherits their tests.
+- `[NO_DIRECT_TEST]`: added when such a function is not private (Swift `private`/`fileprivate`, Python `_name`); it is capped at `PARTIALLY_TESTED` because public API deserves its own test. Private helpers can reach `TESTED` this way, since callers are the only way to test them.
+
+For Swift, pass `--xcresult <bundle.xcresult>` (from a run with code coverage on, or the JSON from `xcrun xccov view --report --json`) to reconcile with what actually ran:
+- `[EXECUTED_ONLY]`: the tests executed it but no test targets it; status rises from `UNTESTED` to `PARTIALLY_TESTED`.
+- `[NOT_EXECUTED]`: static matching claimed a test, but the run executed 0% of it; status drops to `UNTESTED`.
+- Executed line coverage also lowers the Test Deficit Score, and the report shows it per hotspot.
 
 ### 2. Metrics & Detection Capabilities
 

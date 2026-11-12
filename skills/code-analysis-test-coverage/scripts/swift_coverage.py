@@ -36,6 +36,10 @@ class SwiftFunctionMetrics:
     guard_boundary_count: int
     raises_count: int
     raised_exceptions: List[str] = field(default_factory=list)
+    is_private: bool = False
+    # (qualifier, name, is_call): `helper()` -> (None, "helper", True), `self.total` -> ("self", "total", False),
+    # `store.load()` -> ("store", "load", True), `Cart(...)` -> (None, "Cart", True)
+    callees: Set[Tuple[Optional[str], str, bool]] = field(default_factory=set)
 
 
 @dataclass
@@ -87,7 +91,48 @@ def _measure(analyzer: SwiftFileAnalyzer, fn: SwiftFunction) -> SwiftFunctionMet
         guard_boundary_count=boundary_guards,
         raises_count=len(raised),
         raised_exceptions=raised,
+        is_private=_is_private(analyzer, fn),
+        callees=_callees(tokens, fn.body_start, fn.body_end),
     )
+
+
+_NOT_CALLEES = BRANCH_KEYWORDS | DECLARATION_KEYWORDS | {
+    "switch", "return", "try", "await", "throw", "in", "where", "else", "do", "catch", "defer", "self", "Self",
+    "super", "nil", "true", "false", "as", "is", "some", "any",
+}
+
+
+def _callees(tokens: List[Token], start: int, end: int) -> Set[Tuple[Optional[str], str, bool]]:
+    found: Set[Tuple[Optional[str], str, bool]] = set()
+    for k in range(start + 1, end):
+        text = tokens[k].text
+        if not (text[:1].isalpha() or text[:1] == "_") or text in _NOT_CALLEES:
+            continue
+        previous = tokens[k - 1].text
+        if previous == "#":  # #expect, #if
+            continue
+        is_call = k + 1 < len(tokens) and tokens[k + 1].text == "("
+        if previous == ".":
+            owner = tokens[k - 2].text if k >= 2 else ""
+            qualifier = owner if (owner[:1].isalpha() or owner[:1] == "_") else "?"
+            found.add((qualifier, text, is_call))
+        else:
+            found.add((None, text, is_call))
+    return found
+
+
+def _is_private(analyzer: SwiftFileAnalyzer, fn: SwiftFunction) -> bool:
+    """`private` / `fileprivate`, but not `private(set)`, which only restricts the setter."""
+    decl = _declaration_index(analyzer.tokens, fn)
+    if decl is None:
+        return False
+    attrs = _attribute_tokens(analyzer.tokens, decl)
+    for i, token in enumerate(attrs):
+        if token.text in ("private", "fileprivate"):
+            if i + 1 < len(attrs) and attrs[i + 1].text == "(":
+                continue
+            return True
+    return False
 
 
 def analyze_production_file(content: str, skip_view_builders: bool = False) -> List[SwiftFunctionMetrics]:

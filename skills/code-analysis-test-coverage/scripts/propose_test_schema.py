@@ -56,6 +56,7 @@ class TestCaseBlueprint:
     expected_outcome: str
     is_parametrized: bool = False
     parametrize_params: List[Dict[str, Any]] = field(default_factory=list)
+    state: Optional[str] = None  # Swift, no-argument units: the state the test arranges ("with empty state")
 
 
 @dataclass
@@ -374,9 +375,74 @@ def _camel_case(snake_name: str) -> str:
     return head + "".join(part[0].upper() + part[1:] for part in rest)
 
 
+def _synthesize_stateful_swift_blueprints(insp: FunctionInspection, prefix: str, error_types: List[str]) -> None:
+    """No arguments (e.g. `returnAllCards()`, a computed property): the input is the state the unit reads, so the
+    plan varies that state (populated, empty, holding an unreadable entry) instead of arguments."""
+    returns = bool(insp.returns_annotation) or insp.kind == "property"
+    insp.blueprints.append(TestCaseBlueprint(
+        test_name=f"{prefix}_{'returns_expected_result' if returns else 'updates_state'}_when_state_is_populated",
+        rationale_comment="Core contract: typical stored state produces the documented result.",
+        tier="Tier 1: Happy Path",
+        input_description="State holding a few valid entries.",
+        expected_outcome="#expect(result == expected)" if returns else "#expect(observable state after the call)",
+        state="with populated state",
+    ))
+    if error_types:
+        for exc in error_types:
+            insp.blueprints.append(TestCaseBlueprint(
+                test_name=f"{prefix}_throws_{exc}_when_stored_state_is_invalid",
+                rationale_comment=f"Error contract: an unreadable or inconsistent entry must throw {exc}.",
+                tier="Tier 2: Error Contract",
+                input_description="State holding one unreadable or inconsistent entry.",
+                expected_outcome=f"#expect(throws: {exc}.self)",
+                state="with an unreadable entry",
+            ))
+    else:
+        insp.blueprints.append(TestCaseBlueprint(
+            test_name=f"{prefix}_skips_or_reports_unreadable_entries",
+            rationale_comment="Defensive contract: one bad entry must not crash or silently corrupt the result.",
+            tier="Tier 2: Error Contract",
+            input_description="State holding one unreadable entry among valid ones.",
+            expected_outcome="Bad entry skipped or reported; valid entries intact.",
+            state="with an unreadable entry",
+        ))
+    insp.blueprints.append(TestCaseBlueprint(
+        test_name=f"{prefix}_{'returns_empty_result' if returns else 'is_a_no_op'}_when_state_is_empty",
+        rationale_comment="Boundary: empty state is the first thing a new user hits.",
+        tier="Tier 3: Edge Cases",
+        input_description="Freshly created, empty state.",
+        expected_outcome="Empty result or default value, no error.",
+        state="with empty state",
+    ))
+    if insp.parent_class and not insp.is_static:
+        insp.blueprints.append(TestCaseBlueprint(
+            test_name=f"{prefix}_parameterized_state_matrix",
+            rationale_comment="Matrix: one row per state partition, so a new case is one line.",
+            tier="Tier 4: Parameterized Matrix",
+            input_description="Table of (instance in a given state, expected) rows.",
+            expected_outcome="@Test(arguments:) rows all pass.",
+            is_parametrized=True,
+            parametrize_params=[
+                {"id": "empty", "desc": "Empty state", "expected": "empty_result"},
+                {"id": "single_entry", "desc": "Exactly one entry", "expected": "one"},
+                {"id": "many_entries", "desc": "Several entries, including ordering", "expected": "many"},
+            ] + ([] if error_types else [  # a throwing unit covers this row in its tier-2 test
+                {"id": "unreadable_entry", "desc": "One unreadable entry among valid ones", "expected": "error_or_skip"},
+            ]),
+        ))
+    for bp in insp.blueprints:
+        bp.test_name = _camel_case(bp.test_name)
+
+
 def _synthesize_swift_blueprints(insp: FunctionInspection) -> None:
     fn = insp.function_name if insp.kind != "init" else "init"
     prefix = f"test_{fn}"
+    if insp.kind != "init" and not any(p.default_value is None for p in insp.params):
+        stateful_errors = sorted(set(e for e in insp.raised_exceptions if e[:1].isupper())) or (
+            ["Error"] if insp.throws else []
+        )
+        _synthesize_stateful_swift_blueprints(insp, prefix, stateful_errors)
+        return
     error_types = sorted(set(e for e in insp.raised_exceptions if e[:1].isupper())) or (["Error"] if insp.throws else [])
     types = " ".join(p.annotation or "" for p in insp.params)
 
@@ -466,6 +532,12 @@ def inspect_swift_file(content: str, file_path: str, target_function: Optional[s
         owner = fn.parent.split(".")[-1] if fn.parent else None
         if target_function and target_function not in (fn.name, f"{owner}.{fn.name}", f"{fn.parent}.{fn.name}"):
             continue
+        if m.is_private:
+            # `@testable import` reaches internal symbols, not private ones: test these through their callers.
+            if target_function:
+                print(f"note: {fn.parent + '.' if fn.parent else ''}{fn.name} is private; @testable import can't reach "
+                      f"it, so test it through the functions that call it", file=sys.stderr)
+            continue
         sig = swift_coverage.parse_signature(analyzer, fn)
         body_tokens = analyzer.tokens[fn.body_start + 1 : fn.body_end]
         calls = {
@@ -517,12 +589,13 @@ def _swift_call(insp: FunctionInspection, first_arg: Optional[str] = None) -> st
     return prefix + call
 
 
-def _swift_sut_line(insp: FunctionInspection) -> Optional[str]:
-    """`let sut: Cart = <#Cart instance#>` (`var` for mutating methods); None when no instance is needed."""
+def _swift_sut_line(insp: FunctionInspection, state: Optional[str] = None) -> Optional[str]:
+    """`let sut: Cart = <#Cart instance#>` (`var` for mutating methods), or `<#Cart with empty state#>` when the test
+    arranges a state. Static and top-level units with a state get a bare `<#arrange ...#>` statement instead."""
     if not insp.parent_class or insp.is_static or insp.kind == "init":
-        return None
+        return f"<#arrange the shared state the call reads: {state.removeprefix('with ')}#>" if state else None
     keyword = "var" if insp.is_mutating else "let"
-    return f"{keyword} sut: {insp.parent_class} = <#{insp.parent_class} instance#>"
+    return f"{keyword} sut: {insp.parent_class} = <#{insp.parent_class} {state or 'instance'}#>"
 
 
 def _swift_returns_value(insp: FunctionInspection) -> bool:
@@ -541,7 +614,7 @@ def _swift_suite_name(insp: FunctionInspection) -> str:
 
 def _swift_test_body(insp: FunctionInspection, bp: TestCaseBlueprint, xctest: bool) -> List[str]:
     lines = [f"// Why: {bp.rationale_comment}"]
-    sut_line = _swift_sut_line(insp)
+    sut_line = _swift_sut_line(insp, bp.state)
     if sut_line:
         lines.append(sut_line)
     call = _swift_call(insp)
@@ -578,31 +651,38 @@ def generate_swift_code(inspection: FunctionInspection, module: str, xctest: boo
     for bp in insp.blueprints:
         name = bp.test_name if xctest else bp.test_name[len("test"):][:1].lower() + bp.test_name[len("test") + 1:]
         if bp.is_parametrized:
-            rows = [(f"<#{c['id']} input#>", f"<#{c['id']} expected#>", c["desc"]) for c in bp.parametrize_params]
             call = _swift_call(insp, first_arg="input")
             sut_line = _swift_sut_line(insp)
+            input_name, described = "input", "String(describing: input)"
             if first_param is None and sut_line:
-                # No arguments: the instance is what varies, so each row is a configured instance.
-                input_type = insp.parent_class
-                sut_line = f"{'var' if insp.is_mutating else 'let'} sut = input"
+                # No arguments: the state is what varies. Each row builds its own instance through a closure, which
+                # keeps rows independent and satisfies Swift Testing's Sendable requirement for class types.
+                opener = "{ " if xctest else "{ @Sendable in "
+                rows = [(opener + f"<#{insp.parent_class} {c['id'].replace('_', ' ')}#>" + " }", f"<#{c['id']} expected#>",
+                         c["desc"]) for c in bp.parametrize_params]
+                input_name, described = "makeSUT", "String(describing: expected)"
+                input_type = f"() -> {insp.parent_class}" if xctest else f"@Sendable () -> {insp.parent_class}"
+                sut_line = f"{'var' if insp.is_mutating else 'let'} sut = makeSUT()"
+            else:
+                rows = [(f"<#{c['id']} input#>", f"<#{c['id']} expected#>", c["desc"]) for c in bp.parametrize_params]
+            message = f"\"expected: \\({described})\"" if input_name == "makeSUT" else f"\"input: \\({described})\""
             returns = _swift_returns_value(insp)
             if returns:
-                check = (f"XCTAssertEqual({call}, expected, \"input: \\(String(describing: input))\")" if xctest
-                         else f"#expect({call} == expected)")
+                check = f"XCTAssertEqual({call}, expected, {message})" if xctest else f"#expect({call} == expected)"
                 act = []
             else:  # void: call, then compare the state the call changed
                 act = [call]
-                check = ("XCTAssertEqual(<#observable state#>, expected, \"input: \\(String(describing: input))\")" if xctest
+                check = (f"XCTAssertEqual(<#observable state#>, expected, {message})" if xctest
                          else "#expect(<#observable state#> == expected)")
             if xctest:
                 lines.append(f"    func {name}(){effects} {{")
                 lines.append(f"        // Why: {bp.rationale_comment}")
-                lines.append(f"        let cases: [(input: {input_type}, expected: {expected_type})] = [")
+                lines.append(f"        let cases: [({input_name}: {input_type}, expected: {expected_type})] = [")
                 for inp, exp, desc in rows:
                     lines.append(f"            // Why: {desc}")
                     lines.append(f"            ({inp}, {exp}),")
                 lines.append("        ]")
-                lines.append("        for (input, expected) in cases {")
+                lines.append(f"        for ({input_name}, expected) in cases {{")
                 lines.extend(f"            {line}" for line in ([sut_line] if sut_line else []) + act + [check])
                 lines.append("        }")
             else:
@@ -611,7 +691,7 @@ def generate_swift_code(inspection: FunctionInspection, module: str, xctest: boo
                     lines.append(f"        // Why: {desc}")
                     lines.append(f"        ({inp}, {exp}),")
                 lines.append("    ])")
-                lines.append(f"    func {name}(input: {input_type}, expected: {expected_type}){effects} {{")
+                lines.append(f"    func {name}({input_name}: {input_type}, expected: {expected_type}){effects} {{")
                 lines.append(f"        // Why: {bp.rationale_comment}")
                 lines.extend(f"        {line}" for line in ([sut_line] if sut_line else []) + act + [check])
             lines.append("    }")
@@ -630,10 +710,21 @@ def generate_swift_code(inspection: FunctionInspection, module: str, xctest: boo
 
 
 def _guess_swift_module(path: Path) -> str:
-    """`MyApp/Models/Cart.swift` -> `MyApp`; SwiftPM `Sources/Kit/...` -> `Kit`."""
+    """Module for `@testable import`, from the project layout:
+    - SwiftPM `Sources/Kit/...` -> `Kit`;
+    - Xcode: the source folder next to `<Name>.xcodeproj` (`App/PasswordManager.xcodeproj` +
+      `App/PasswordManager/Database.swift` -> `PasswordManager`), else the folder that sits beside any `.xcodeproj`;
+    - otherwise the first folder of the path, or an Xcode placeholder."""
     parts = path.parts[:-1]
     if "Sources" in parts and parts.index("Sources") + 1 < len(parts):
         return parts[parts.index("Sources") + 1]
+    ancestors = list(path.resolve().parents)
+    for directory in ancestors:
+        if (directory.parent / f"{directory.name}.xcodeproj").exists():
+            return directory.name
+    for directory in ancestors:
+        if directory.parent != directory and any(directory.parent.glob("*.xcodeproj")):
+            return directory.name
     named = [p for p in parts if p not in (".", "..")]
     return named[0] if named else "<#Module#>"
 
