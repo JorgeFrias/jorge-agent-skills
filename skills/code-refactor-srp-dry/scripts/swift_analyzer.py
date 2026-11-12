@@ -4,6 +4,9 @@ swift_analyzer.py
 
 Dependency-free Swift support for scan_project.py and measure_function_lengths.py.
 
+A copy of this file lives in code-analysis-test-coverage/scripts/ so each skill stays self-contained.
+Keep the two copies identical.
+
 Python has `ast`; Swift has no parser in the standard library, so this module uses a small lexer and a
 brace-tracking parser that is good enough for metrics:
 
@@ -189,6 +192,8 @@ class SwiftFunction:
     parent: Optional[str]
     is_method: bool
     returns_some_view: bool
+    body_start: int = 0  # token index of the opening `{`
+    body_end: int = 0  # token index of the closing `}`
 
     @property
     def line_count(self) -> int:
@@ -444,6 +449,8 @@ class SwiftFileAnalyzer:
                 parent=frame.parent_path,
                 is_method=frame.is_method,
                 returns_some_view=frame.returns_some_view,
+                body_start=frame.body_start,
+                body_end=k,
             )
         )
 

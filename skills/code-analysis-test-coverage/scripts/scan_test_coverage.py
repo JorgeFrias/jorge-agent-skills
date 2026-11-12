@@ -3,7 +3,8 @@
 scan_test_coverage.py
 
 AST-based Test Coverage & Quality Scanner.
-Analyzes production Python code against test suites without requiring third-party plugins.
+Analyzes production Python and Swift code against test suites without requiring third-party plugins.
+Python is parsed with `ast`; Swift with swift_coverage.py / swift_analyzer.py (XCTest and Swift Testing).
 
 Features:
 - Discovers production code and associated test suites.
@@ -21,6 +22,7 @@ Examples:
     python scan_test_coverage.py api/ --tests-dir api/tests --top 10
     python scan_test_coverage.py api/ --format markdown > test_coverage_audit.md
     python scan_test_coverage.py api/ --format json
+    python scan_test_coverage.py MyApp/ --lang swift --skip-view-builders
 """
 
 import ast
@@ -34,6 +36,11 @@ from collections import defaultdict
 from dataclasses import dataclass, field, asdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import swift_coverage  # noqa: E402
+
+LANGUAGE_EXTENSIONS = {".py": "python", ".swift": "swift"}
 
 
 # Default directories to ignore during scan
@@ -60,7 +67,16 @@ DEFAULT_IGNORED_DIRS = {
     "docker-volume-db",
     "test-results",
     "playwright-report",
+    # Swift / Xcode
+    ".build",
+    ".swiftpm",
+    "DerivedData",
+    "Pods",
+    "Carthage",
 }
+
+# Xcode bundles are directories; any path part with one of these suffixes is skipped.
+IGNORED_DIR_SUFFIXES = (".xcodeproj", ".xcworkspace", ".xcassets", ".xcframework")
 
 DEFAULT_IGNORED_FILE_PATTERNS = {
     "*.pyc",
@@ -68,6 +84,7 @@ DEFAULT_IGNORED_FILE_PATTERNS = {
     "*.pyd",
     "conftest.py",
     "__init__.py",
+    "Package.swift",
 }
 
 
@@ -362,10 +379,14 @@ class CodebaseCoverageScanner:
         target_path: str,
         tests_dir: Optional[str] = None,
         ignored_dirs: Optional[Set[str]] = None,
+        lang: str = "auto",
+        skip_view_builders: bool = False,
     ):
         self.target_path = Path(target_path)
         self.tests_dir = Path(tests_dir) if tests_dir else None
         self.ignored_dirs = ignored_dirs or DEFAULT_IGNORED_DIRS
+        self.languages = set(LANGUAGE_EXTENSIONS.values()) if lang == "auto" else {lang}
+        self.skip_view_builders = skip_view_builders
         self.test_inventory: List[TestFunctionInfo] = []
         self.file_coverages: List[FileCoverage] = []
 
@@ -377,6 +398,52 @@ class CodebaseCoverageScanner:
 
     def _index_test_suite(self) -> None:
         """Scan all test files in the project to index test functions, assertions, and calls."""
+        if "python" in self.languages:
+            self._index_python_tests()
+        if "swift" in self.languages:
+            self._index_swift_tests()
+
+    def _index_swift_tests(self) -> None:
+        """Swift tests live in sibling targets (`MyAppTests/`, `Tests/`), so search the tests dir if given,
+        otherwise the working directory and the target, keeping only test files."""
+        roots = [self.tests_dir] if self.tests_dir and self.tests_dir.exists() else [Path("."), self.target_path]
+        seen: Set[Path] = set()
+        for root in roots:
+            paths = [root] if root.is_file() else root.rglob("*.swift")
+            for path in paths:
+                resolved = path.resolve()
+                if resolved in seen or self._should_ignore_file(path):
+                    continue
+                if not (self.tests_dir or self._is_swift_test_file(path)):
+                    continue
+                seen.add(resolved)
+                try:
+                    content = path.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                for t in swift_coverage.analyze_test_file(content):
+                    self.test_inventory.append(
+                        TestFunctionInfo(
+                            file_path=str(path),
+                            test_name=t.test_name,
+                            start_line=t.start_line,
+                            end_line=t.end_line,
+                            assertion_count=t.assertion_count,
+                            has_pytest_raises=t.has_error_test,
+                            is_parametrized=t.is_parametrized,
+                            parametrized_cases=t.parametrized_cases,
+                            called_identifiers=t.called_identifiers,
+                        )
+                    )
+
+    @staticmethod
+    def _is_swift_test_file(path: Path) -> bool:
+        """Xcode / SwiftPM conventions: `FooTests.swift`, or inside `MyAppTests/`, `MyAppUITests/`, `Tests/`."""
+        if path.name.endswith(("Tests.swift", "Test.swift")):
+            return True
+        return any(part.endswith("Tests") for part in path.parts[:-1])
+
+    def _index_python_tests(self) -> None:
         search_roots = []
         if self.tests_dir and self.tests_dir.exists():
             search_roots.append(self.tests_dir)
@@ -403,13 +470,27 @@ class CodebaseCoverageScanner:
     def _analyze_production_code(self) -> None:
         """Scan production files and map functions to indexed tests."""
         py_files = []
+        swift_files = []
         if self.target_path.is_file():
-            py_files.append(self.target_path)
+            if self.target_path.suffix == ".swift":
+                swift_files.append(self.target_path)
+            else:
+                py_files.append(self.target_path)
         else:
-            for py_path in self.target_path.rglob("*.py"):
-                if self._should_ignore_file(py_path, is_production=True):
+            for ext, lang in LANGUAGE_EXTENSIONS.items():
+                if lang not in self.languages:
                     continue
-                py_files.append(py_path)
+                bucket = swift_files if lang == "swift" else py_files
+                for path in self.target_path.rglob(f"*{ext}"):
+                    if not self._should_ignore_file(path, is_production=True):
+                        bucket.append(path)
+
+        for swift_path in sorted(swift_files):
+            try:
+                content = swift_path.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            self.file_coverages.append(self._analyze_swift_file(swift_path, content))
 
         for py_path in sorted(py_files):
             try:
@@ -422,6 +503,26 @@ class CodebaseCoverageScanner:
 
             file_cov = self._analyze_file(py_path, tree, len(lines))
             self.file_coverages.append(file_cov)
+
+    def _analyze_swift_file(self, file_path: Path, content: str) -> FileCoverage:
+        functions = [
+            self._build_coverage(
+                file_path=file_path,
+                name=m.function.name,
+                start_line=m.function.start_line,
+                end_line=m.function.end_line,
+                param_count=m.function.param_count,
+                parent_class=m.function.parent,
+                complexity=m.complexity,
+                branches_count=m.branches_count,
+                guard_null_count=m.guard_null_count,
+                guard_boundary_count=m.guard_boundary_count,
+                raises_count=m.raises_count,
+                raised_exceptions=m.raised_exceptions,
+            )
+            for m in swift_coverage.analyze_production_file(content, self.skip_view_builders)
+        ]
+        return self._aggregate_file(file_path, len(content.splitlines()), functions)
 
     def _analyze_file(self, file_path: Path, tree: ast.AST, total_lines: int) -> FileCoverage:
         functions: List[FunctionCoverage] = []
@@ -436,6 +537,9 @@ class CodebaseCoverageScanner:
                         fn_cov = self._inspect_function(file_path, item, parent_class=node.name)
                         functions.append(fn_cov)
 
+        return self._aggregate_file(file_path, total_lines, functions)
+
+    def _aggregate_file(self, file_path: Path, total_lines: int, functions: List[FunctionCoverage]) -> FileCoverage:
         tested_count = sum(1 for f in functions if f.status == "TESTED")
         partially_tested_count = sum(1 for f in functions if f.status == "PARTIALLY_TESTED")
         untested_count = sum(1 for f in functions if f.status == "UNTESTED")
@@ -464,17 +568,49 @@ class CodebaseCoverageScanner:
     ) -> FunctionCoverage:
         visitor = ASTComplexityAndBranchVisitor()
         visitor.visit(node)
-
-        start_line = node.lineno
-        end_line = getattr(node, "end_lineno", node.lineno)
-        line_count = max(1, end_line - start_line + 1)
-        param_count = self._count_params(node, is_method=parent_class is not None)
-
         # Detect Flask / API route decorator
         is_endpoint, endpoint_path, endpoint_method = self._inspect_route_decorator(node)
+        return self._build_coverage(
+            file_path=file_path,
+            name=node.name,
+            start_line=node.lineno,
+            end_line=getattr(node, "end_lineno", node.lineno),
+            param_count=self._count_params(node, is_method=parent_class is not None),
+            parent_class=parent_class,
+            complexity=visitor.complexity,
+            branches_count=visitor.branches_count,
+            guard_null_count=visitor.guard_null_count,
+            guard_boundary_count=visitor.guard_boundary_count,
+            raises_count=visitor.raises_count,
+            raised_exceptions=visitor.raised_exceptions,
+            is_endpoint=is_endpoint,
+            endpoint_path=endpoint_path,
+            endpoint_method=endpoint_method,
+        )
+
+    def _build_coverage(
+        self,
+        file_path: Path,
+        name: str,
+        start_line: int,
+        end_line: int,
+        param_count: int,
+        parent_class: Optional[str],
+        complexity: int,
+        branches_count: int,
+        guard_null_count: int,
+        guard_boundary_count: int,
+        raises_count: int,
+        raised_exceptions: List[str],
+        is_endpoint: bool = False,
+        endpoint_path: Optional[str] = None,
+        endpoint_method: Optional[str] = None,
+    ) -> FunctionCoverage:
+        """Language-independent part: match tests, classify, score."""
+        line_count = max(1, end_line - start_line + 1)
 
         # Associate tests
-        matched_tests = self._find_matching_tests(file_path, node.name, parent_class, endpoint_path)
+        matched_tests = self._find_matching_tests(file_path, name, parent_class, endpoint_path)
         test_names = [t.test_name for t in matched_tests]
         total_assertions = sum(t.assertion_count for t in matched_tests)
         has_error_test = any(t.has_pytest_raises for t in matched_tests)
@@ -483,12 +619,12 @@ class CodebaseCoverageScanner:
         # Compute status
         status, flags = self._classify_status(
             matched_tests,
-            visitor.branches_count,
+            branches_count,
             total_assertions,
-            visitor.raises_count,
+            raises_count,
             has_error_test,
-            visitor.guard_null_count,
-            visitor.guard_boundary_count,
+            guard_null_count,
+            guard_boundary_count,
             has_boundary_test,
         )
 
@@ -496,8 +632,8 @@ class CodebaseCoverageScanner:
         deficit = self._calculate_deficit_score(
             file_path=str(file_path),
             line_count=line_count,
-            complexity=visitor.complexity,
-            branch_count=visitor.branches_count,
+            complexity=complexity,
+            branch_count=branches_count,
             test_count=len(matched_tests),
             assertion_count=total_assertions,
             is_endpoint=is_endpoint,
@@ -506,22 +642,22 @@ class CodebaseCoverageScanner:
 
         return FunctionCoverage(
             file_path=str(file_path),
-            function_name=node.name,
+            function_name=name,
             start_line=start_line,
             end_line=end_line,
             line_count=line_count,
-            complexity=visitor.complexity,
+            complexity=complexity,
             param_count=param_count,
             is_method=parent_class is not None,
             parent_class=parent_class,
             is_endpoint=is_endpoint,
             endpoint_path=endpoint_path,
             endpoint_method=endpoint_method,
-            branches_count=visitor.branches_count,
-            guard_null_count=visitor.guard_null_count,
-            guard_boundary_count=visitor.guard_boundary_count,
-            raises_count=visitor.raises_count,
-            raised_exceptions=visitor.raised_exceptions,
+            branches_count=branches_count,
+            guard_null_count=guard_null_count,
+            guard_boundary_count=guard_boundary_count,
+            raises_count=raises_count,
+            raised_exceptions=raised_exceptions,
             associated_tests=test_names,
             test_count=len(matched_tests),
             assertion_count=total_assertions,
@@ -540,6 +676,8 @@ class CodebaseCoverageScanner:
         endpoint_path: Optional[str],
     ) -> List[TestFunctionInfo]:
         """Correlate test functions to a production function."""
+        if file_path.suffix == ".swift":
+            return self._find_matching_swift_tests(func_name, parent_class)
         matched = []
         base_stem = file_path.stem
         candidates = {
@@ -572,6 +710,28 @@ class CodebaseCoverageScanner:
                 matched.append(test)
                 continue
 
+        return matched
+
+    def _find_matching_swift_tests(self, func_name: str, parent_path: Optional[str]) -> List[TestFunctionInfo]:
+        """camelCase test names (`testTotalAppliesDiscount`), calls and member access (`sut.total`), and for
+        `init` the construction of its type (`Cart(...)`). `parent_path` may be dotted (`Outer.Inner`)."""
+        owner = parent_path.split(".")[-1] if parent_path else None
+        if func_name == "init":
+            needles = {owner, f"{owner}.init"} if owner else set()
+            return [t for t in self.test_inventory if t.called_identifiers & needles]
+        if func_name == "subscript":
+            return []
+        candidates = {f"test{func_name}".lower(), f"test_{func_name}".lower()}
+        if owner:
+            candidates.add(f"test{owner}{func_name}".lower())
+            candidates.add(f"test_{owner}_{func_name}".lower())
+        matched = []
+        for test in self.test_inventory:
+            t_name = test.test_name.lower()
+            if any(c in t_name for c in candidates):
+                matched.append(test)
+            elif func_name in test.called_identifiers or (owner and f"{owner}.{func_name}" in test.called_identifiers):
+                matched.append(test)
         return matched
 
     def _classify_status(
@@ -689,11 +849,15 @@ class CodebaseCoverageScanner:
         parts = set(path.parts)
         if any(ignored in parts for ignored in self.ignored_dirs):
             return True
+        if any(part.endswith(IGNORED_DIR_SUFFIXES) for part in path.parts):
+            return True
         for pattern in DEFAULT_IGNORED_FILE_PATTERNS:
             if fnmatch.fnmatch(path.name, pattern):
                 return True
         if is_production:
             # Skip test files when scanning production files
+            if path.suffix == ".swift" and self._is_swift_test_file(path):
+                return True
             if "tests" in parts or "test" in parts or path.name.startswith("test_") or path.name.endswith("_test.py"):
                 return True
         return False
@@ -815,7 +979,7 @@ def format_json_output(file_coverages: List[FileCoverage]) -> str:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="AST-based Test Coverage & Quality Scanner for Python projects."
+        description="AST-based Test Coverage & Quality Scanner for Python and Swift projects."
     )
     parser.add_argument(
         "target",
@@ -840,10 +1004,26 @@ def main():
         default="text",
         help="Output format (default: text)",
     )
+    parser.add_argument(
+        "--lang",
+        choices=["auto", "python", "swift"],
+        default="auto",
+        help="Language to scan: auto (every supported file), python or swift (default: auto)",
+    )
+    parser.add_argument(
+        "--skip-view-builders",
+        action="store_true",
+        help="Swift: leave SwiftUI `body` and other `some View` builders out of the report",
+    )
 
     args = parser.parse_args()
 
-    scanner = CodebaseCoverageScanner(target_path=args.target, tests_dir=args.tests_dir)
+    scanner = CodebaseCoverageScanner(
+        target_path=args.target,
+        tests_dir=args.tests_dir,
+        lang=args.lang,
+        skip_view_builders=args.skip_view_builders,
+    )
     results = scanner.scan()
 
     if args.format == "markdown":

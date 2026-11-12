@@ -5,7 +5,7 @@ description: Analyze test coverage across codebases, diagnose untested functions
 
 # Test Coverage & Testing Schema Analyzer
 
-This skill guides the agent in systematically diagnosing test coverage gaps, unexercised decision branches, missing error handling paths, and absent edge cases across Python codebases, and architecting robust, structured testing schemas.
+This skill guides the agent in systematically diagnosing test coverage gaps, unexercised decision branches, missing error handling paths, and absent edge cases across Python and Swift codebases, and architecting robust, structured testing schemas.
 
 The core objective is to move beyond superficial **line-coverage vanity metrics** to achieve **deep behavioral specification, branch completeness, edge-case resilience, and descriptive, self-documenting test suites**.
 
@@ -62,8 +62,18 @@ graph TD
 ## Companion Scripts
 
 This skill bundles two AST analysis utilities inside its own directory:
-- [scan_test_coverage.py](./scripts/scan_test_coverage.py) — codebase-wide coverage & Test Deficit Score scanner
-- [propose_test_schema.py](./scripts/propose_test_schema.py) — 4-tier testing schema generator
+- [scan_test_coverage.py](./scripts/scan_test_coverage.py) — codebase-wide coverage & Test Deficit Score scanner (**Python and Swift**)
+- [propose_test_schema.py](./scripts/propose_test_schema.py) — 4-tier testing schema generator (**Python and Swift**)
+
+Swift files are parsed by the dependency-free [swift_coverage.py](./scripts/swift_coverage.py) and [swift_analyzer.py](./scripts/swift_analyzer.py) (shared with `code-refactor-srp-dry`; keep both copies identical). Swift notes:
+- **Units**: `func`, `init`, `subscript` and computed properties of types, plus top-level functions. Local functions and `deinit` are left out.
+- **Tests**: XCTest `test*` methods (`XCTAssert*`, `XCTFail`, `XCTUnwrap`; `XCTAssertThrowsError` is the error-path test) and Swift Testing `@Test` functions (`#expect`, `#require`; `#expect(throws:)` is the error-path test, `@Test(arguments: ...)` is the parametrized matrix that clears `[MISSING_EDGE_CASES]`).
+- **Test discovery**: without `--tests-dir`, any `*Tests.swift` / `*Test.swift` file or file inside a `*Tests/` folder (`MyAppTests/`, `MyAppUITests/`, SwiftPM `Tests/`) under the working directory or target. Run from the repository root.
+- **Matching**: camelCase names (`testDiscountedThrowsWhenEmpty`), calls and member access (`sut.total`), and for `init`, construction of the type (`Cart(...)`).
+- **Guards**: optional binding (`if let`/`guard let`), `== nil`, `.isEmpty`, `== 0`, `== ""`, and spaced `<`, `<=`, `>`, `>=` (generic `<T>` is ignored). `throw` statements are the raises.
+- Use `--lang swift` to skip other languages and `--skip-view-builders` to leave SwiftUI `body` and other `some View` builders out (they are usually covered by UI or snapshot tests).
+- **Schema generation**: for a `.swift` file, `propose_test_schema.py` emits Swift Testing code (`@Test`, `#expect`, `@Test(arguments:)`) by default, or XCTest with `--swift-style xctest` (the matrix becomes a loop over a case table). Calls use the real argument labels, `try`/`await` as the signature requires, `Type(...)` for `init` and plain member access for computed properties. Values it can't know are Xcode placeholders (`<#Int#>`, `<#Cart instance#>`), which Xcode highlights so you can tab through and fill them. `@testable import` uses `--module`, or a guess from the path (`MyApp/...`, or `Sources/<Target>/...`). `--function` accepts `name` or `Type.name`.
+- This is static matching, not executed coverage. For line coverage of a Swift app, use Xcode's report (`xcodebuild test -enableCodeCoverage YES` then `xcrun xccov view --report`).
 
 In the commands below, replace `<skill-dir>` with the directory containing this `SKILL.md` (for example, `~/.claude/skills/code-analysis-test-coverage` in Claude Code or `~/.gemini/config/skills/code-analysis-test-coverage` in Antigravity).
 
@@ -89,6 +99,9 @@ python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format markdow
 
 # Programmatic JSON output for tool integration
 python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format json
+
+# Swift / iOS app (run from the repo root so sibling MyAppTests/ is found)
+python3 <skill-dir>/scripts/scan_test_coverage.py MyApp/ --lang swift --skip-view-builders --top 15
 ```
 
 ### 2. Metrics & Detection Capabilities
@@ -124,6 +137,10 @@ Run [propose_test_schema.py](./scripts/propose_test_schema.py) on the target mod
 
 ```bash
 python3 <skill-dir>/scripts/propose_test_schema.py --file <target_file.py> --format text
+
+# Swift: one method, as Swift Testing (default) or XCTest
+python3 <skill-dir>/scripts/propose_test_schema.py --file MyApp/Models/Cart.swift --function Cart.discounted --format code
+python3 <skill-dir>/scripts/propose_test_schema.py --file MyApp/Models/Cart.swift --swift-style xctest --module MyApp
 ```
 
 ### 2. Inspect the 5 Classic Test Blindspots
@@ -251,7 +268,7 @@ Before declaring testing work complete, verify:
    - Ensure descriptive test names and concise `# Why:` comments are applied.
 4. **Implement & Fortify Tests (Stage 3)**:
    - Add tests to the corresponding test file in the project's test suite (e.g. `tests/test_<module>.py`).
-   - Run tests using the repository's Python environment / `pytest` command.
+   - Run tests using the repository's Python environment / `pytest` command, or for Swift `xcodebuild test -scheme <Scheme> -destination '<destination>'` / `swift test`.
 5. **Final Audit & Verification**:
    - Re-run [scan_test_coverage.py](./scripts/scan_test_coverage.py) on the modified module to confirm deficit score reduction.
    - Run full unit test suite to guarantee 100% test pass rate and backward stability.

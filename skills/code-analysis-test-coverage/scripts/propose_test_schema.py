@@ -3,11 +3,14 @@
 propose_test_schema.py
 
 Targeted Testing Schema Generator.
-Analyzes a Python module, class, or function to architect a comprehensive 4-tier testing schema:
+Analyzes a Python or Swift module, type, or function to architect a comprehensive 4-tier testing schema:
 - Tier 1: Core Functional & Happy Path Specifications
 - Tier 2: Error & Exception Handling Contracts
 - Tier 3: Edge Cases & Boundary Values (Null, Empty, Extreme Bounds)
-- Tier 4: Parameterized Test Matrix (@pytest.mark.parametrize)
+- Tier 4: Parameterized Test Matrix (@pytest.mark.parametrize, or Swift Testing @Test(arguments:))
+
+Swift files (.swift) produce Swift Testing code by default, or XCTest with --swift-style xctest. Generated Swift uses
+Xcode editor placeholders (<#...#>) for values the scanner can't know, so Xcode highlights what to fill in.
 
 Strict Guidelines Enforced:
 - Descriptive test naming: test_<unit_or_action>_<scenario_or_input>_<expected_outcome>
@@ -19,14 +22,21 @@ Usage:
 Examples:
     python propose_test_schema.py --file api/string_utils.py --format code
     python propose_test_schema.py --file api/services/user_service.py --function get_user --format markdown
+    python propose_test_schema.py --file MyApp/Models/Cart.swift --function Cart.discounted --format code
+    python propose_test_schema.py --file MyApp/Models/Cart.swift --swift-style xctest --module MyApp
 """
 
 import ast
 import argparse
+import os
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import swift_coverage  # noqa: E402
 
 
 @dataclass
@@ -34,6 +44,7 @@ class ParamInfo:
     name: str
     annotation: Optional[str] = None
     default_value: Optional[str] = None
+    label: Optional[str] = None  # Swift argument label (None means unlabelled `_`)
 
 
 @dataclass
@@ -62,6 +73,12 @@ class FunctionInspection:
     raised_exceptions: List[str]
     external_calls: List[str]
     blueprints: List[TestCaseBlueprint] = field(default_factory=list)
+    language: str = "python"
+    kind: str = "func"  # Swift: func | init | subscript | property
+    throws: bool = False
+    is_async: bool = False
+    is_static: bool = False
+    is_mutating: bool = False
 
     @property
     def display_name(self) -> str:
@@ -147,7 +164,7 @@ class TargetFunctionVisitor(ast.NodeVisitor):
         )
 
         # Generate test blueprints
-        self._synthesize_blueprints(inspection)
+        synthesize_blueprints(inspection)
         self.inspections.append(inspection)
 
     def _extract_params(self, node: Any) -> List[ParamInfo]:
@@ -172,86 +189,95 @@ class TargetFunctionVisitor(ast.NodeVisitor):
 
         return params
 
-    def _synthesize_blueprints(self, insp: FunctionInspection) -> None:
-        fn_clean = insp.function_name.lstrip("_")
-        prefix = f"test_{fn_clean}"
 
-        # Tier 1: Core Functional & Happy Path
-        insp.blueprints.append(
-            TestCaseBlueprint(
-                test_name=f"{prefix}_returns_expected_result_with_valid_inputs",
-                rationale_comment="Verifies nominal specification and return structure under canonical valid inputs.",
-                tier="Tier 1: Happy Path",
-                input_description="Standard valid inputs matching primary type annotations.",
-                expected_outcome="Successful output matching contract.",
-            )
+def synthesize_blueprints(insp: FunctionInspection) -> None:
+    """Builds the 4-tier blueprints. Swift gets its own tier 2/3 wording, then camelCase names."""
+    if insp.language == "swift":
+        _synthesize_swift_blueprints(insp)
+        return
+    _synthesize_python_blueprints(insp)
+
+
+def _synthesize_python_blueprints(insp: FunctionInspection) -> None:
+    fn_clean = insp.function_name.lstrip("_")
+    prefix = f"test_{fn_clean}"
+
+    # Tier 1: Core Functional & Happy Path
+    insp.blueprints.append(
+        TestCaseBlueprint(
+            test_name=f"{prefix}_returns_expected_result_with_valid_inputs",
+            rationale_comment="Verifies nominal specification and return structure under canonical valid inputs.",
+            tier="Tier 1: Happy Path",
+            input_description="Standard valid inputs matching primary type annotations.",
+            expected_outcome="Successful output matching contract.",
         )
+    )
 
-        # Tier 2: Error & Exception Handling Contracts
-        if insp.raised_exceptions:
-            for exc in set(insp.raised_exceptions):
-                exc_clean = exc.lower().replace("exception", "").replace("error", "") or "error"
-                insp.blueprints.append(
-                    TestCaseBlueprint(
-                        test_name=f"{prefix}_raises_{exc.lower()}_when_input_violates_precondition",
-                        rationale_comment=f"Guarantees explicit {exc} contract is enforced when caller provides invalid state.",
-                        tier="Tier 2: Error Contract",
-                        input_description=f"Input that triggers invalid state for {exc}.",
-                        expected_outcome=f"pytest.raises({exc})",
-                    )
-                )
-        else:
+    # Tier 2: Error & Exception Handling Contracts
+    if insp.raised_exceptions:
+        for exc in set(insp.raised_exceptions):
+            exc_clean = exc.lower().replace("exception", "").replace("error", "") or "error"
             insp.blueprints.append(
                 TestCaseBlueprint(
-                    test_name=f"{prefix}_raises_value_error_on_malformed_payload",
-                    rationale_comment="Guarantees defense-in-depth failure contract when inputs are unparseable.",
+                    test_name=f"{prefix}_raises_{exc.lower()}_when_input_violates_precondition",
+                    rationale_comment=f"Guarantees explicit {exc} contract is enforced when caller provides invalid state.",
                     tier="Tier 2: Error Contract",
-                    input_description="Malformed or mismatched structure.",
-                    expected_outcome="pytest.raises(ValueError) or graceful error response.",
+                    input_description=f"Input that triggers invalid state for {exc}.",
+                    expected_outcome=f"pytest.raises({exc})",
                 )
             )
-
-        # Tier 3: Edge Cases & Boundary Values
-        if insp.has_null_guards or any("str" in (p.annotation or "") or "dict" in (p.annotation or "") for p in insp.params):
-            insp.blueprints.append(
-                TestCaseBlueprint(
-                    test_name=f"{prefix}_handles_none_and_empty_inputs_safely",
-                    rationale_comment="Boundary: ensures None, empty string, or empty collection does not trigger unhandled exception.",
-                    tier="Tier 3: Edge Cases",
-                    input_description="None, empty string '', empty list [], or empty dict {}.",
-                    expected_outcome="Safe default return, None, or expected validation rejection.",
-                )
-            )
-
-        if insp.has_boundary_guards or any("int" in (p.annotation or "") or "float" in (p.annotation or "") for p in insp.params):
-            insp.blueprints.append(
-                TestCaseBlueprint(
-                    test_name=f"{prefix}_handles_boundary_numerical_and_length_limits",
-                    rationale_comment="Boundary: verifies off-by-one, zero, and boundary extremes behave according to specification.",
-                    tier="Tier 3: Edge Cases",
-                    input_description="Zero (0), negative (-1), boundary limits (e.g. max page size).",
-                    expected_outcome="Exact clamping, validation rejection, or boundary evaluation.",
-                )
-            )
-
-        # Tier 4: Parameterized Matrix
-        param_cases = [
-            {"id": "canonical_valid", "desc": "Standard valid input", "expected": "valid"},
-            {"id": "empty_string_or_whitespace", "desc": "Empty or whitespace-only input", "expected": "normalized_or_none"},
-            {"id": "special_symbols_or_unicode", "desc": "UTF-8 emojis, symbols, and punctuation", "expected": "escaped_or_preserved"},
-            {"id": "none_input", "desc": "Explicit None value", "expected": "none_or_default"},
-        ]
+    else:
         insp.blueprints.append(
             TestCaseBlueprint(
-                test_name=f"{prefix}_parameterized_equivalence_matrix",
-                rationale_comment="Matrix: data-driven validation across boundary partitions and character equivalence classes.",
-                tier="Tier 4: Parameterized Matrix",
-                input_description="Table-driven inputs covering valid, boundary, and special states.",
-                expected_outcome="Matrix of deterministic expectations.",
-                is_parametrized=True,
-                parametrize_params=param_cases,
+                test_name=f"{prefix}_raises_value_error_on_malformed_payload",
+                rationale_comment="Guarantees defense-in-depth failure contract when inputs are unparseable.",
+                tier="Tier 2: Error Contract",
+                input_description="Malformed or mismatched structure.",
+                expected_outcome="pytest.raises(ValueError) or graceful error response.",
             )
         )
+
+    # Tier 3: Edge Cases & Boundary Values
+    if insp.has_null_guards or any("str" in (p.annotation or "") or "dict" in (p.annotation or "") for p in insp.params):
+        insp.blueprints.append(
+            TestCaseBlueprint(
+                test_name=f"{prefix}_handles_none_and_empty_inputs_safely",
+                rationale_comment="Boundary: ensures None, empty string, or empty collection does not trigger unhandled exception.",
+                tier="Tier 3: Edge Cases",
+                input_description="None, empty string '', empty list [], or empty dict {}.",
+                expected_outcome="Safe default return, None, or expected validation rejection.",
+            )
+        )
+
+    if insp.has_boundary_guards or any("int" in (p.annotation or "") or "float" in (p.annotation or "") for p in insp.params):
+        insp.blueprints.append(
+            TestCaseBlueprint(
+                test_name=f"{prefix}_handles_boundary_numerical_and_length_limits",
+                rationale_comment="Boundary: verifies off-by-one, zero, and boundary extremes behave according to specification.",
+                tier="Tier 3: Edge Cases",
+                input_description="Zero (0), negative (-1), boundary limits (e.g. max page size).",
+                expected_outcome="Exact clamping, validation rejection, or boundary evaluation.",
+            )
+        )
+
+    # Tier 4: Parameterized Matrix
+    param_cases = [
+        {"id": "canonical_valid", "desc": "Standard valid input", "expected": "valid"},
+        {"id": "empty_string_or_whitespace", "desc": "Empty or whitespace-only input", "expected": "normalized_or_none"},
+        {"id": "special_symbols_or_unicode", "desc": "UTF-8 emojis, symbols, and punctuation", "expected": "escaped_or_preserved"},
+        {"id": "none_input", "desc": "Explicit None value", "expected": "none_or_default"},
+    ]
+    insp.blueprints.append(
+        TestCaseBlueprint(
+            test_name=f"{prefix}_parameterized_equivalence_matrix",
+            rationale_comment="Matrix: data-driven validation across boundary partitions and character equivalence classes.",
+            tier="Tier 4: Parameterized Matrix",
+            input_description="Table-driven inputs covering valid, boundary, and special states.",
+            expected_outcome="Matrix of deterministic expectations.",
+            is_parametrized=True,
+            parametrize_params=param_cases,
+        )
+    )
 
 
 def generate_python_code(inspection: FunctionInspection, module_import_path: str) -> str:
@@ -317,7 +343,8 @@ def generate_markdown(inspections: List[FunctionInspection], file_path: str) -> 
         md.append(f"- **Lines**: `{insp.start_line} - {insp.end_line}`")
         params_str = ", ".join(f"`{p.name}: {p.annotation or 'Any'}`" for p in insp.params) or "`None`"
         md.append(f"- **Parameters**: {params_str}")
-        md.append(f"- **Returns**: `{insp.returns_annotation or 'Any'}`")
+        no_return = "Void" if insp.language == "swift" else "Any"
+        md.append(f"- **Returns**: `{insp.returns_annotation or no_return}`")
         if insp.raised_exceptions:
             md.append(f"- **Raised Exceptions**: {', '.join(f'`{e}`' for e in set(insp.raised_exceptions))}")
         md.append("\n### Proposed Testing Schema Matrix\n")
@@ -333,25 +360,314 @@ def generate_markdown(inspections: List[FunctionInspection], file_path: str) -> 
     return "\n".join(md)
 
 
+# ----------------------------------------------------------------------
+# Swift
+# ----------------------------------------------------------------------
+
+SWIFT_EMPTY_TYPES = re.compile(r"\?|^\[|String|Array|Dictionary|Set<|Data")
+SWIFT_NUMERIC_TYPES = re.compile(r"\b(Int\d*|UInt\d*|Double|Float|CGFloat|Decimal|TimeInterval|Date)\b")
+
+
+def _camel_case(snake_name: str) -> str:
+    """`test_discounted_raises_carterror` -> `testDiscountedRaisesCarterror`; inner case of segments is kept."""
+    head, *rest = [part for part in snake_name.split("_") if part]
+    return head + "".join(part[0].upper() + part[1:] for part in rest)
+
+
+def _synthesize_swift_blueprints(insp: FunctionInspection) -> None:
+    fn = insp.function_name if insp.kind != "init" else "init"
+    prefix = f"test_{fn}"
+    error_types = sorted(set(e for e in insp.raised_exceptions if e[:1].isupper())) or (["Error"] if insp.throws else [])
+    types = " ".join(p.annotation or "" for p in insp.params)
+
+    if insp.kind == "init":
+        happy = "creates_instance_with_valid_inputs"
+    elif insp.returns_annotation:
+        happy = "returns_expected_result_with_valid_inputs"
+    else:
+        happy = "updates_state_with_valid_inputs"
+    insp.blueprints.append(TestCaseBlueprint(
+        test_name=f"{prefix}_{happy}",
+        rationale_comment="Core contract: canonical valid inputs produce the documented result.",
+        tier="Tier 1: Happy Path",
+        input_description="Standard valid arguments for each parameter type.",
+        expected_outcome="#expect(result == expected)" if insp.returns_annotation else "#expect(observable state after the call)",
+    ))
+
+    if error_types:
+        for exc in error_types:
+            insp.blueprints.append(TestCaseBlueprint(
+                test_name=f"{prefix}_throws_{exc}_when_input_violates_precondition",
+                rationale_comment=f"Error contract: invalid input must throw {exc}, not return a value.",
+                tier="Tier 2: Error Contract",
+                input_description=f"Input that reaches the `throw` of {exc}.",
+                expected_outcome=f"#expect(throws: {exc}.self)",
+            ))
+    else:
+        optional_return = (insp.returns_annotation or "").endswith("?")
+        insp.blueprints.append(TestCaseBlueprint(
+            test_name=f"{prefix}_rejects_invalid_input_without_side_effects",
+            rationale_comment="Defensive contract: a non-throwing API must signal bad input by its result, not crash.",
+            tier="Tier 2: Error Contract",
+            input_description="Out-of-domain or malformed arguments.",
+            expected_outcome="#expect(result == nil)" if optional_return else "Fallback result and unchanged state.",
+        ))
+
+    if insp.has_null_guards or SWIFT_EMPTY_TYPES.search(types):
+        insp.blueprints.append(TestCaseBlueprint(
+            test_name=f"{prefix}_handles_nil_and_empty_inputs_safely",
+            rationale_comment="Boundary: nil, empty string and empty collection take the guarded path.",
+            tier="Tier 3: Edge Cases",
+            input_description='nil, "", [] or [:].',
+            expected_outcome="Guarded early return, default value or thrown error.",
+        ))
+    if insp.has_boundary_guards or SWIFT_NUMERIC_TYPES.search(types):
+        insp.blueprints.append(TestCaseBlueprint(
+            test_name=f"{prefix}_handles_boundary_numerical_and_length_limits",
+            rationale_comment="Boundary: values on, just below and just above each comparison limit.",
+            tier="Tier 3: Edge Cases",
+            input_description="0, -1, the limit, limit + 1, .max.",
+            expected_outcome="Exact behaviour on each side of the limit.",
+        ))
+
+    has_input = any(p.default_value is None for p in insp.params) or (
+        insp.parent_class and not insp.is_static and insp.kind != "init"
+    )
+    if not has_input:  # e.g. a top-level `func now() -> Date`: nothing to vary
+        for bp in insp.blueprints:
+            bp.test_name = _camel_case(bp.test_name)
+        return
+    insp.blueprints.append(TestCaseBlueprint(
+        test_name=f"{prefix}_parameterized_equivalence_matrix",
+        rationale_comment="Matrix: one row per equivalence partition, so a new case is one line.",
+        tier="Tier 4: Parameterized Matrix",
+        input_description="Table of (input, expected) rows.",
+        expected_outcome="@Test(arguments:) rows all pass.",
+        is_parametrized=True,
+        parametrize_params=[
+            {"id": "canonical_valid", "desc": "Standard valid input", "expected": "valid"},
+            {"id": "lower_boundary", "desc": "Smallest accepted value", "expected": "boundary"},
+            {"id": "empty", "desc": "Empty value or collection", "expected": "empty_result"},
+            {"id": "out_of_range", "desc": "Just outside the accepted range", "expected": "rejected"},
+        ],
+    ))
+    for bp in insp.blueprints:
+        bp.test_name = _camel_case(bp.test_name)
+
+
+def inspect_swift_file(content: str, file_path: str, target_function: Optional[str] = None) -> List[FunctionInspection]:
+    analyzer = swift_coverage.SwiftFileAnalyzer(content).analyze()
+    metrics = {id(m.function): m for m in swift_coverage.production_metrics(analyzer)}
+    inspections = []
+    for fn in analyzer.functions:
+        m = metrics.get(id(fn))
+        if m is None:
+            continue
+        owner = fn.parent.split(".")[-1] if fn.parent else None
+        if target_function and target_function not in (fn.name, f"{owner}.{fn.name}", f"{fn.parent}.{fn.name}"):
+            continue
+        sig = swift_coverage.parse_signature(analyzer, fn)
+        body_tokens = analyzer.tokens[fn.body_start + 1 : fn.body_end]
+        calls = {
+            t.text for t, nxt in zip(body_tokens, body_tokens[1:]) if nxt.text == "(" and t.text[:1].isalpha()
+        } - set(swift_coverage.BRANCH_KEYWORDS) - {"switch", "return", "try", "await"}
+        insp = FunctionInspection(
+            file_path=file_path,
+            function_name=fn.name,
+            parent_class=fn.parent,
+            start_line=fn.start_line,
+            end_line=fn.end_line,
+            params=[ParamInfo(name=p.name, annotation=p.type, default_value=p.default, label=p.label) for p in sig.params],
+            returns_annotation=sig.return_type,
+            docstring=None,
+            has_null_guards=m.guard_null_count > 0,
+            has_boundary_guards=m.guard_boundary_count > 0,
+            raised_exceptions=m.raised_exceptions,
+            external_calls=sorted(calls),
+            language="swift",
+            kind=fn.kind,
+            throws=sig.throws,
+            is_async=sig.is_async,
+            is_static=sig.is_static,
+            is_mutating=sig.is_mutating,
+        )
+        synthesize_blueprints(insp)
+        inspections.append(insp)
+    return inspections
+
+
+def _swift_call(insp: FunctionInspection, first_arg: Optional[str] = None) -> str:
+    """The expression under test, with placeholders for required arguments (defaulted ones are left out)."""
+    args = []
+    for i, p in enumerate(q for q in insp.params if q.default_value is None):
+        value = first_arg if (i == 0 and first_arg) else f"<#{p.annotation or 'Any'}#>"
+        args.append(f"{p.label}: {value}" if p.label else value)
+    arg_text = ", ".join(args)
+    owner = insp.parent_class
+    receiver = owner if (insp.is_static or not owner) else "sut"
+    if insp.kind == "init":
+        call = f"{owner}({arg_text})"
+    elif insp.kind == "subscript":
+        call = f"{receiver}[{arg_text}]"
+    elif insp.kind == "property":
+        call = f"{receiver}.{insp.function_name}" if owner else insp.function_name
+    else:
+        call = f"{receiver}.{insp.function_name}({arg_text})" if owner else f"{insp.function_name}({arg_text})"
+    prefix = ("try " if insp.throws else "") + ("await " if insp.is_async else "")
+    return prefix + call
+
+
+def _swift_sut_line(insp: FunctionInspection) -> Optional[str]:
+    """`let sut: Cart = <#Cart instance#>` (`var` for mutating methods); None when no instance is needed."""
+    if not insp.parent_class or insp.is_static or insp.kind == "init":
+        return None
+    keyword = "var" if insp.is_mutating else "let"
+    return f"{keyword} sut: {insp.parent_class} = <#{insp.parent_class} instance#>"
+
+
+def _swift_returns_value(insp: FunctionInspection) -> bool:
+    return bool(insp.returns_annotation) or insp.kind in ("init", "property")
+
+
+def _swift_effects(insp: FunctionInspection) -> str:
+    return (" async" if insp.is_async else "") + (" throws" if insp.throws else "")
+
+
+def _swift_suite_name(insp: FunctionInspection) -> str:
+    name = insp.function_name if insp.kind != "init" else "Init"
+    owner = (insp.parent_class or "").replace(".", "")
+    return f"{owner}{name[:1].upper()}{name[1:]}Tests"
+
+
+def _swift_test_body(insp: FunctionInspection, bp: TestCaseBlueprint, xctest: bool) -> List[str]:
+    lines = [f"// Why: {bp.rationale_comment}"]
+    sut_line = _swift_sut_line(insp)
+    if sut_line:
+        lines.append(sut_line)
+    call = _swift_call(insp)
+    if bp.tier.startswith("Tier 2") and "throws" in bp.test_name.lower():
+        exc = next((e for e in sorted(set(insp.raised_exceptions)) if e[:1].isupper()), "Error")
+        bare = call.replace("try ", "").replace("await ", "")
+        if xctest:
+            lines.append(f"XCTAssertThrowsError(try {bare}) {{ error in")
+            lines.append(f"    XCTAssertTrue(error is {exc})")
+            lines.append("}")
+        else:
+            lines.append(f"#expect(throws: {exc}.self) {{ try {bare} }}")
+        return lines
+    if _swift_returns_value(insp):
+        lines.append(f"let result = {call}")
+        lines.append("XCTAssertEqual(result, <#expected#>)" if xctest else "#expect(result == <#expected#>)")
+    else:
+        lines.append(call)
+        lines.append("XCTAssertTrue(<#observable state#>)" if xctest else "#expect(<#observable state#>)")
+    return lines
+
+
+def generate_swift_code(inspection: FunctionInspection, module: str, xctest: bool = False) -> str:
+    """Ready-to-fill Swift Testing (default) or XCTest suite for one function."""
+    insp = inspection
+    effects = _swift_effects(insp)
+    first_param = next((p for p in insp.params if p.default_value is None), None)
+    input_type = first_param.annotation if first_param else "<#Input#>"
+    expected_type = insp.parent_class if insp.kind == "init" else (insp.returns_annotation or "<#Expected#>")
+    lines = [f"// Unit tests for {insp.display_name}", "// Generated by code-analysis-test-coverage.",
+             "import XCTest" if xctest else "import Testing", f"@testable import {module}", ""]
+    lines.append(f"final class {_swift_suite_name(insp)}: XCTestCase {{" if xctest else f"struct {_swift_suite_name(insp)} {{")
+
+    for bp in insp.blueprints:
+        name = bp.test_name if xctest else bp.test_name[len("test"):][:1].lower() + bp.test_name[len("test") + 1:]
+        if bp.is_parametrized:
+            rows = [(f"<#{c['id']} input#>", f"<#{c['id']} expected#>", c["desc"]) for c in bp.parametrize_params]
+            call = _swift_call(insp, first_arg="input")
+            sut_line = _swift_sut_line(insp)
+            if first_param is None and sut_line:
+                # No arguments: the instance is what varies, so each row is a configured instance.
+                input_type = insp.parent_class
+                sut_line = f"{'var' if insp.is_mutating else 'let'} sut = input"
+            returns = _swift_returns_value(insp)
+            if returns:
+                check = (f"XCTAssertEqual({call}, expected, \"input: \\(String(describing: input))\")" if xctest
+                         else f"#expect({call} == expected)")
+                act = []
+            else:  # void: call, then compare the state the call changed
+                act = [call]
+                check = ("XCTAssertEqual(<#observable state#>, expected, \"input: \\(String(describing: input))\")" if xctest
+                         else "#expect(<#observable state#> == expected)")
+            if xctest:
+                lines.append(f"    func {name}(){effects} {{")
+                lines.append(f"        // Why: {bp.rationale_comment}")
+                lines.append(f"        let cases: [(input: {input_type}, expected: {expected_type})] = [")
+                for inp, exp, desc in rows:
+                    lines.append(f"            // Why: {desc}")
+                    lines.append(f"            ({inp}, {exp}),")
+                lines.append("        ]")
+                lines.append("        for (input, expected) in cases {")
+                lines.extend(f"            {line}" for line in ([sut_line] if sut_line else []) + act + [check])
+                lines.append("        }")
+            else:
+                lines.append("    @Test(arguments: [")
+                for inp, exp, desc in rows:
+                    lines.append(f"        // Why: {desc}")
+                    lines.append(f"        ({inp}, {exp}),")
+                lines.append("    ])")
+                lines.append(f"    func {name}(input: {input_type}, expected: {expected_type}){effects} {{")
+                lines.append(f"        // Why: {bp.rationale_comment}")
+                lines.extend(f"        {line}" for line in ([sut_line] if sut_line else []) + act + [check])
+            lines.append("    }")
+            lines.append("")
+            continue
+        throws_in_test = insp.throws and not ("throws" in bp.test_name.lower() and bp.tier.startswith("Tier 2"))
+        test_effects = (" async" if insp.is_async else "") + (" throws" if throws_in_test else "")
+        lines.append(f"    func {name}(){test_effects} {{" if xctest else f"    @Test func {name}(){test_effects} {{")
+        lines.extend(f"        {line}" for line in _swift_test_body(insp, bp, xctest))
+        lines.append("    }")
+        lines.append("")
+    if lines[-1] == "":
+        lines.pop()
+    lines.append("}")
+    return "\n".join(lines) + "\n"
+
+
+def _guess_swift_module(path: Path) -> str:
+    """`MyApp/Models/Cart.swift` -> `MyApp`; SwiftPM `Sources/Kit/...` -> `Kit`."""
+    parts = path.parts[:-1]
+    if "Sources" in parts and parts.index("Sources") + 1 < len(parts):
+        return parts[parts.index("Sources") + 1]
+    named = [p for p in parts if p not in (".", "..")]
+    return named[0] if named else "<#Module#>"
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Targeted Testing Schema Generator for Python modules and functions."
+        description="Targeted Testing Schema Generator for Python and Swift modules and functions."
     )
     parser.add_argument(
         "--file",
         required=True,
-        help="Path to Python file to analyze",
+        help="Path to the Python or Swift file to analyze",
     )
     parser.add_argument(
         "--function",
         default=None,
-        help="Optional specific function or method name to inspect",
+        help="Optional function or method to inspect (`name` or `Type.name`)",
     )
     parser.add_argument(
         "--format",
         choices=["text", "markdown", "code"],
         default="code",
         help="Output format (default: code)",
+    )
+    parser.add_argument(
+        "--swift-style",
+        choices=["testing", "xctest"],
+        default="testing",
+        help="Swift code output: Swift Testing (@Test, #expect) or XCTest (default: testing)",
+    )
+    parser.add_argument(
+        "--module",
+        default=None,
+        help="Swift module for `@testable import` (default: guessed from the path)",
     )
 
     args = parser.parse_args()
@@ -361,33 +677,41 @@ def main():
         print(f"Error: file not found: {args.file}", file=sys.stderr)
         sys.exit(1)
 
+    is_swift = target_path.suffix == ".swift"
     try:
         with open(target_path, "r", encoding="utf-8") as f:
             content = f.read()
+        if is_swift:
+            inspections = inspect_swift_file(content, str(target_path), args.function)
+        else:
             tree = ast.parse(content, filename=str(target_path))
+            visitor = TargetFunctionVisitor(target_function=args.function)
+            visitor.visit(tree)
+            inspections = visitor.inspections
     except Exception as e:
         print(f"Error parsing file: {e}", file=sys.stderr)
         sys.exit(1)
 
-    visitor = TargetFunctionVisitor(target_function=args.function)
-    visitor.visit(tree)
-
-    for insp in visitor.inspections:
+    for insp in inspections:
         insp.file_path = str(target_path)
 
-    if not visitor.inspections:
+    if not inspections:
         print(f"No matching functions found in {args.file}", file=sys.stderr)
         sys.exit(1)
 
     module_name = target_path.stem
     if args.format == "markdown":
-        print(generate_markdown(visitor.inspections, str(target_path)))
+        print(generate_markdown(inspections, str(target_path)))
     elif args.format == "code":
         # Print code for first or all matching functions
-        for insp in visitor.inspections:
-            print(generate_python_code(insp, module_name))
+        for insp in inspections:
+            if is_swift:
+                module = args.module or _guess_swift_module(target_path)
+                print(generate_swift_code(insp, module, xctest=args.swift_style == "xctest"))
+            else:
+                print(generate_python_code(insp, module_name))
     else:
-        for insp in visitor.inspections:
+        for insp in inspections:
             print(f"=== {insp.display_name} ===")
             for bp in insp.blueprints:
                 print(f"[{bp.tier}] {bp.test_name}")
