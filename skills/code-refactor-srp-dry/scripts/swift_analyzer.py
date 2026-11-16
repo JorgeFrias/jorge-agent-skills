@@ -4,8 +4,8 @@ swift_analyzer.py
 
 Dependency-free Swift support for scan_project.py and measure_function_lengths.py.
 
-A copy of this file lives in code-analysis-test-coverage/scripts/ so each skill stays self-contained.
-Keep the two copies identical.
+Copies of this file live in code-refactor-srp-dry/, code-analysis-test-coverage/ and code-analysis-structure/
+scripts/ so each skill stays self-contained. Keep all copies identical.
 
 Python has `ast`; Swift has no parser in the standard library, so this module uses a small lexer and a
 brace-tracking parser that is good enough for metrics:

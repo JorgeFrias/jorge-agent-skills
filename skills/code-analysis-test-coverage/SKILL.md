@@ -65,7 +65,7 @@ This skill bundles two AST analysis utilities inside its own directory:
 - [scan_test_coverage.py](./scripts/scan_test_coverage.py) — codebase-wide coverage & Test Deficit Score scanner (**Python and Swift**)
 - [propose_test_schema.py](./scripts/propose_test_schema.py) — 4-tier testing schema generator (**Python and Swift**)
 
-Swift files are parsed by the dependency-free [swift_coverage.py](./scripts/swift_coverage.py) and [swift_analyzer.py](./scripts/swift_analyzer.py) (shared with `code-refactor-srp-dry`; keep both copies identical). Swift notes:
+Swift files are parsed by the dependency-free [swift_coverage.py](./scripts/swift_coverage.py) and [swift_analyzer.py](./scripts/swift_analyzer.py) (shared with `code-refactor-srp-dry` and `code-analysis-structure`; keep all copies identical). Swift notes:
 - **Units**: `func`, `init`, `subscript` and computed properties of types, plus top-level functions. Local functions and `deinit` are left out.
 - **Tests**: XCTest `test*` methods (`XCTAssert*`, `XCTFail`, `XCTUnwrap`; `XCTAssertThrowsError` is the error-path test) and Swift Testing `@Test` functions (`#expect`, `#require`; `#expect(throws:)` is the error-path test, `@Test(arguments: ...)` is the parametrized matrix that clears `[MISSING_EDGE_CASES]`).
 - **Test discovery**: without `--tests-dir`, any `*Tests.swift` / `*Test.swift` file or file inside a `*Tests/` folder (`MyAppTests/`, `MyAppUITests/`, SwiftPM `Tests/`) under the working directory or target. Run from the repository root. Discovery never descends into `.claude/` or into a folder with its own `.git` (agent worktrees, other clones, submodules), whose copies would multiply every test count; pass `--tests-dir` to pin the location exactly.

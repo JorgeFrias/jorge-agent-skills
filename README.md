@@ -26,6 +26,7 @@ This enables intuitive slash (`/`) command autocomplete in chat:
 | **`code-review-branch`** | `/code-review-branch` | Senior Software Engineer code review on all changes in the current git branch against `main`. |
 | **`code-refactor-srp-dry`** | `/code-refactor-srp-dry` | Scans projects/modules to decompose monolithic functions and consolidate duplicate logic into SRP helpers and DRY abstractions. |
 | **`code-analysis-test-coverage`** | `/code-analysis-test-coverage` | Diagnoses test coverage gaps, untested branches, failure modes, and outlines structured test schemas. |
+| **`code-analysis-structure`** | `/code-analysis-structure` | Proposes a feature-folder architecture (everything one feature needs in one folder) from script-collected evidence for Swift, Python and Java, scores it before/after, and moves files one feature at a time on request. |
 | **`git-commit-message`** | `/git-commit-message` | Structured Conventional Commits message generator based on staged diffs and git status. |
 | **`plan-grill-me`** | `/plan-grill-me` | Interview the user about every aspect of their task until reaching a shared understanding, walking down the design tree one question at a time. |
 
