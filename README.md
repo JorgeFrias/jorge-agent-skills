@@ -27,6 +27,8 @@ This enables intuitive slash (`/`) command autocomplete in chat:
 | **`code-refactor-srp-dry`** | `/code-refactor-srp-dry` | Scans projects/modules to decompose monolithic functions and consolidate duplicate logic into SRP helpers and DRY abstractions. |
 | **`code-analysis-test-coverage`** | `/code-analysis-test-coverage` | Diagnoses test coverage gaps, untested branches, failure modes, and outlines structured test schemas. |
 | **`code-analysis-structure`** | `/code-analysis-structure` | Proposes a feature-folder architecture (everything one feature needs in one folder) from script-collected evidence for Swift, Python and Java, scores it before/after, and moves files one feature at a time on request. |
+| **`code-analysis-security`** | `/code-analysis-security` | Scans Python, Java, JS/React and Swift code, dependencies, secrets, and Dockerfiles/compose plus their images (semgrep, osv-scanner, gitleaks, trivy), triages the results into `.security-scan/findings.json`, and can schedule recurring local scans. |
+| **`ticket-create-findings`** | `/ticket-create-findings` | Files tickets for triaged findings on the project's platform (Jira, Trello or GitHub Issues, set in `.vuln-tickets.yml`), skipping any finding that already has a ticket via its fingerprint. |
 | **`git-commit-message`** | `/git-commit-message` | Structured Conventional Commits message generator based on staged diffs and git status. |
 | **`plan-grill-me`** | `/plan-grill-me` | Interview the user about every aspect of their task until reaching a shared understanding, walking down the design tree one question at a time. |
 
@@ -36,14 +38,14 @@ This enables intuitive slash (`/`) command autocomplete in chat:
 
 To sync and activate these skills on another machine (for both Antigravity and Claude Code):
 
-1. **Clone this repository** (recommended location):
+1. **Clone this repository** anywhere you like:
    ```bash
-   git clone https://github.com/JorgeFrias/agent-skills.git ~/Documents/Developer/agent-skills
+   git clone https://github.com/JorgeFrias/agent-skills.git
    ```
 
 2. **Run the automated setup script**:
    ```bash
-   cd ~/Documents/Developer/agent-skills
+   cd agent-skills
    chmod +x install.sh
    ./install.sh
    ```
@@ -57,20 +59,20 @@ The repository includes an idempotent, automated installer (`install.sh`) design
 ### What `install.sh` Does Under the Hood:
 
 1. **Antigravity & Open-Standard Discovery Symlinks**:
-   The Antigravity UI (IDE & Desktop App) scans standard global directory paths to populate the chat's slash (`/`) autocomplete menu. `install.sh` creates clean symlinks pointing directly to your local `skills/` folder:
-   * `~/.gemini/config/skills` ➔ `~/Documents/Developer/agent-skills/skills`
-   * `~/.agents/skills` ➔ `~/Documents/Developer/agent-skills/skills`
-   * `~/.gemini/antigravity/skills` ➔ `~/Documents/Developer/agent-skills/skills` (if Antigravity app directory exists)
+   The Antigravity UI (IDE & Desktop App) scans standard global directory paths to populate the chat's slash (`/`) autocomplete menu. `install.sh` creates clean symlinks pointing directly to your local `skills/` folder (`<repo>` is wherever you cloned it; the script finds it on its own):
+   * `~/.gemini/config/skills` ➔ `<repo>/skills`
+   * `~/.agents/skills` ➔ `<repo>/skills`
+   * `~/.gemini/antigravity/skills` ➔ `<repo>/skills` (if Antigravity app directory exists)
 
 2. **Claude Code Personal Skills (`~/.claude/skills/`)**:
-   Claude Code discovers personal skills from `~/.claude/skills/<skill-name>/SKILL.md`. `install.sh` keeps `~/.claude/skills/` as a real directory and symlinks **each individual skill folder** into it (`~/.claude/skills/<skill-name>` ➔ `~/Documents/Developer/agent-skills/skills/<skill-name>`).
+   Claude Code discovers personal skills from `~/.claude/skills/<skill-name>/SKILL.md`. `install.sh` keeps `~/.claude/skills/` as a real directory and symlinks **each individual skill folder** into it (`~/.claude/skills/<skill-name>` ➔ `<repo>/skills/<skill-name>`).
    * Using per-skill symlinks avoids Claude Code's directory-symlink startup validation warning, preserves any unrelated Claude skills you already have, and prunes stale symlinks if a skill from this repo is removed or renamed.
 
 3. **Zero-Maintenance Syncing**:
    Because both Antigravity and Claude Code point to this repository via symlinks, **any future `git pull` instantly reflects in both tools** (note: re-run `./install.sh` only when you add or rename a skill folder so Claude Code picks up the new per-skill symlink).
 
 4. **Portable JSON Manifest Configuration**:
-   It safely inspects `~/.gemini/config/skills.json` and adds the repository's path (`~/Documents/Developer/agent-skills/skills`) to the `entries` list while preserving existing entries.
+   It safely inspects `~/.gemini/config/skills.json` and adds the repository's path (`<repo>/skills`) to the `entries` list while preserving existing entries.
 
 5. **Idempotent & Non-Destructive**:
    Safe to run repeatedly — refreshes symlinks cleanly (`ln -sfn`) and prevents duplicate JSON entries.
@@ -79,14 +81,16 @@ The repository includes an idempotent, automated installer (`install.sh`) design
 
 If you prefer to configure manually instead of running `install.sh`:
 ```bash
+REPO="$(pwd)"   # run from the repo root
+
 # 1. Antigravity & open-standard discovery symlinks
 mkdir -p ~/.gemini/config ~/.agents
-ln -sfn ~/Documents/Developer/agent-skills/skills ~/.gemini/config/skills
-ln -sfn ~/Documents/Developer/agent-skills/skills ~/.agents/skills
+ln -sfn "$REPO/skills" ~/.gemini/config/skills
+ln -sfn "$REPO/skills" ~/.agents/skills
 
 # 2. Claude Code per-skill symlinks
 mkdir -p ~/.claude/skills
-for d in ~/Documents/Developer/agent-skills/skills/*; do
+for d in "$REPO"/skills/*; do
   ln -sfn "$d" ~/.claude/skills/"$(basename "$d")"
 done
 ```
@@ -99,7 +103,7 @@ Whenever you add new skills or modify existing ones:
 
 1. **On your current machine**:
    ```bash
-   cd ~/Documents/Developer/agent-skills
+   cd path/to/agent-skills
    git add .
    git commit -m "feat(skills): add new-skill"
    git push
@@ -107,7 +111,7 @@ Whenever you add new skills or modify existing ones:
 
 2. **On your other laptops**:
    ```bash
-   cd ~/Documents/Developer/agent-skills
+   cd path/to/agent-skills
    git pull
    ./install.sh   # Only needed if a new skill folder was added or renamed
    ```
