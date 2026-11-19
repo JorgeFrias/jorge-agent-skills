@@ -52,6 +52,27 @@ To sync and activate these skills on another machine (for both Antigravity and C
 
 ---
 
+## Install Without Cloning
+
+For teammates who just want to use the skills (not edit them). These install a **copy**, so updates come from the installer, not `git pull`. Don't combine them with `install.sh` on the same machine, or Claude Code will see every skill twice.
+
+**Claude Code plugin** (auto-update optional, from `/plugin` → Marketplaces). Skills appear as `/jorge:<skill>`, e.g. `/jorge:code-review`:
+```bash
+claude plugin install jorge --marketplace JorgeFrias/agent-skills
+```
+
+**Any agent, via [`npx skills`](https://github.com/vercel-labs/skills)** (Claude Code, Cursor, Codex, Copilot and more; update with `npx skills update`):
+```bash
+npx skills add JorgeFrias/agent-skills -g
+```
+
+**Any agent, via the [GitHub CLI](https://cli.github.com/manual/gh_skill_install)** (pin a release with `--pin <tag>`):
+```bash
+gh skill install JorgeFrias/agent-skills --all --scope user --agent claude-code
+```
+
+---
+
 ## About the Setup Script (`install.sh`)
 
 The repository includes an idempotent, automated installer (`install.sh`) designed to configure any machine in seconds:

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "jorge-agent-skills",
+  "description": "Personal engineering skills: code review, analysis, refactoring, security scans, commits and planning.",
+  "owner": { "name": "Jorge Frias" },
+  "plugins": [
+    {
+      "name": "jorge",
+      "source": "./",
+      "description": "All skills in this repo's skills/ folder."
+    }
+  ]
+}
