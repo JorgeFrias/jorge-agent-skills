@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""
+render_tickets.py
+
+Turns a findings.json (from code-analysis-security, or anything with the same shape) into ticket payloads:
+title, markdown body, severity and fingerprint. Drops false positives and findings below --min-severity.
+Platform-neutral; the agent maps the payloads onto Jira, Trello or GitHub.
+
+    python3 render_tickets.py <findings.json> --min-severity high
+"""
+
+import argparse
+import json
+import sys
+
+SEVERITIES = ["critical", "high", "medium", "low"]
+
+
+def body(f):
+    where = f"`{f['location']}`"
+    if f.get("other_locations"):
+        where += " (also " + ", ".join(f"`{loc}`" for loc in f["other_locations"]) + ")"
+    parts = [f"**What:** {f['description']}", "", f"**Where:** {where}"]
+    if f.get("snippet"):
+        parts += ["", "```", f["snippet"], "```"]
+    if f.get("severity_reason"):
+        parts += ["", f"**Why this severity:** {f['severity_reason']}"]
+    parts += ["", f"**Fix:** {f['fix']}"]
+    if f.get("references"):
+        parts += ["", "**References:**"] + [f"- {r}" for r in f["references"]]
+    parts += ["", "---", f"Found by {f['tool']} (`{f['rule_id']}`), severity {f['severity']}.",
+              f"Fingerprint: {f['fingerprint']}"]
+    return "\n".join(parts)
+
+
+def render(findings, min_severity):
+    cutoff = SEVERITIES.index(min_severity)
+    keep = [f for f in findings
+            if f.get("triage") != "false_positive" and SEVERITIES.index(f["severity"]) <= cutoff]
+    keep.sort(key=lambda f: SEVERITIES.index(f["severity"]))
+    return [{"fingerprint": f["fingerprint"], "severity": f["severity"], "triage": f.get("triage", "pending"),
+             "title": f"[Security][{f['severity'].capitalize()}] {f['title']}"[:250], "body": body(f)}
+            for f in keep]
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("findings")
+    ap.add_argument("--min-severity", default="high", choices=SEVERITIES)
+    args = ap.parse_args(argv)
+    with open(args.findings) as fh:
+        data = json.load(fh)
+    print(json.dumps(render(data.get("findings", []), args.min_severity), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

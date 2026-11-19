@@ -1,0 +1,25 @@
+# .vuln-tickets.yml — commit this at the root of the scanned repository.
+# No secrets here: Jira and Trello authenticate through their connectors, GitHub through `gh auth`.
+
+platform: jira            # jira | trello | github
+min_severity: high        # critical | high | medium | low — lower findings stay in the report only
+max_new_tickets: 10       # cap per unattended (scheduled) run; the rest are reported, not filed
+labels: [security]        # added to every ticket (Jira labels, GitHub labels; ignored on Trello)
+
+priority_map:             # severity -> the platform's priority name (Jira) or label (GitHub); omit to skip
+  critical: Highest
+  high: High
+  medium: Medium
+  low: Low
+
+jira:
+  site: your-company.atlassian.net   # cloudId or site URL
+  project_key: SEC
+  issue_type: Bug
+
+# trello:
+#   board: https://trello.com/b/AbCd1234/security   # board URL or ARI
+#   list: Backlog                                   # list name on that board
+
+# github:
+#   repo: owner/name
