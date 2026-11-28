@@ -33,7 +33,6 @@ Names follow `<domain>-<category>[-<specialization>]`, so typing `/code`, `/code
 | Skill | What it does |
 | :--- | :--- |
 | `code-review` | Senior-level review of the branch's changes: architecture, security, clean code, tests, edge cases, business logic. |
-| `code-review-branch` | Senior engineer review of every change on the current branch against `main`. |
 | `code-refactor-srp-dry` | Finds long, complex and duplicated functions, then splits them into single-purpose helpers without changing behavior. |
 | `code-analysis-test-coverage` | Finds untested functions, branches and failure modes, and proposes the tests to write. |
 | `code-analysis-structure` | Proposes a feature-folder layout from evidence (references, git co-change, names) for Swift, Python and Java; moves files on request. |

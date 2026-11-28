@@ -1,11 +1,11 @@
 ---
 name: code-review
-description: Perform a comprehensive, senior-level code review of changes on the current git branch, evaluating architecture, security, clean code practices, reusability, test coverage, edge cases, and business logic integrity.
+description: Perform a comprehensive, senior-level code review of the changes on any git branch or worktree (default: the current one) against its base branch, evaluating architecture, security, clean code practices, reusability, test coverage, edge cases, and business logic integrity.
 ---
 
 # Senior Software Engineer Code Review Skill
 
-This skill guides the agent in executing high-caliber, senior-level code reviews on the current branch. As a Senior/Staff Software Engineer, the goal is not only to spot syntax flaws, but to evaluate system longevity, architectural soundness, security vulnerabilities, edge-case resilience, test adequacy, and code reusability while providing constructive, actionable feedback.
+This skill guides the agent in executing high-caliber, senior-level code reviews on a branch (by default the current branch or worktree) against the branch it was cut from. As a Senior/Staff Software Engineer, the goal is not only to spot syntax flaws, but to evaluate system longevity, architectural soundness, security vulnerabilities, edge-case resilience, test adequacy, and code reusability while providing constructive, actionable feedback.
 
 ---
 
@@ -68,8 +68,8 @@ This skill guides the agent in executing high-caliber, senior-level code reviews
 ```
 ┌────────────────────────────────────────────────────────┐
 │ STEP 1: Branch & Diff Discovery                       │
-│ - Identify base branch (main/master/develop)           │
-│ - Run git diff to gather all committed & staged changes│
+│ - Pick the target branch and its base branch           │
+│ - Diff from their merge base, plus uncommitted work    │
 └──────────────────────────┬─────────────────────────────┘
                            │
                            ▼
@@ -101,25 +101,27 @@ This skill guides the agent in executing high-caliber, senior-level code reviews
 ```
 
 ### Step 1: Branch & Diff Discovery
-Execute git commands to inspect the branch status:
-1. Identify current branch and base branch:
+Never assume the base is `main`. Run the commands from the folder being reviewed; inside a worktree, git uses that worktree's checkout.
+
+1. **Pick the target**: the branch the user named, otherwise the current one:
    ```bash
-   git branch --show-current
+   git branch --show-current   # empty in detached HEAD: use HEAD
    ```
-2. Determine merge base against `main` (or `master`/target branch):
+2. **Pick the base**, taking the first that works, and say in the report which one you used:
+   1. The base the user named.
+   2. The target's pull request base, if it has one: `gh pr view <target> --json baseRefName -q .baseRefName` (skip this if `gh` is missing or there's no PR).
+   3. The remote's default branch: `git symbolic-ref --short refs/remotes/origin/HEAD`.
+   4. `main`, then `master`, if they exist (`git rev-parse --verify -q <name>`).
+3. **Get the changes** from the merge base, so commits made on the base after the branch was cut don't show:
    ```bash
-   git merge-base main HEAD
+   MB=$(git merge-base <base> <target>)
+   git diff --stat $MB..<target>
+   git diff $MB..<target>
    ```
-3. Get the list of modified files and statistics:
+4. **If the target is the current checkout**, also review uncommitted work:
    ```bash
-   git diff --stat $(git merge-base main HEAD)..HEAD
-   git status --short
+   git status --short && git diff && git diff --cached
    ```
-4. Extract the full diff:
-   ```bash
-   git diff $(git merge-base main HEAD)..HEAD
-   ```
-   *(Also check unstaged/staged working tree changes `git diff` / `git diff --cached` if working with uncommitted edits).*
 
 ### Step 2: Contextual Code Inspection
 - For every modified or newly created file, read the entire file or relevant sections in full context.
@@ -157,6 +159,7 @@ Deliver a structured review using the standard template below.
 ---
 
 ## 2. Change Summary & Scope
+- **Compared**: `<target>` against `<base>` (how the base was picked), plus uncommitted changes if any
 - **Files Changed**: `X files (+Y lines, -Z lines)`
 - **Key Modules Affected**: (e.g., `src/services/`, `src/components/`, `db/models.py`)
 - **Primary Objective**: Brief recap of what this branch accomplishes.
@@ -224,9 +227,11 @@ Deliver a structured review using the standard template below.
 
 | Failure | Fix |
 |---|---|
-| `git merge-base main HEAD` fails (no `main`) | Use `master`, or the remote's default branch from `git symbolic-ref refs/remotes/origin/HEAD`. |
+| No base found by any rule in Step 1 | Ask the user which branch this one was cut from. |
+| `git merge-base` finds nothing (unrelated histories, shallow clone) | Run `git fetch --unshallow` or fetch the base branch, then retry. If that fails, ask the user for the base commit. |
+| The named target branch doesn't exist locally | Try `origin/<target>` after `git fetch`. If it isn't there either, ask the user. |
 | Not a git repository | Ask the user which files or diff to review. |
-| The branch diff is empty | Review `git diff` and `git diff --cached` instead. If those are empty too, tell the user there is nothing to review. |
+| The target is the base itself, or the branch diff is empty | Review only the uncommitted changes. If there are none, tell the user there is nothing to review. |
 | The diff is too large to read in full | Review by `--stat`, highest-risk files first (auth, data, money, public APIs), and say in the report which files were skimmed. |
 | Tests or build can't run here (Step 4) | Say so in the report. Don't mark the change as verified. |
 

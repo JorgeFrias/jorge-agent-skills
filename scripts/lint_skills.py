@@ -51,6 +51,22 @@ def lint(folder: str, text: str):
     return errors, warnings
 
 
+def check_shared_copies(skills_dir: Path):
+    """Errors for scripts with the same name in 2+ skills but different contents.
+
+    Each installed skill must stand alone, so shared helpers are copied; this keeps the copies in sync.
+    """
+    by_name = {}
+    for f in sorted(skills_dir.glob("*/scripts/*.py")):
+        by_name.setdefault(f.name, []).append(f)
+    errors = []
+    for name, copies in by_name.items():
+        if len(copies) > 1 and len({c.read_bytes() for c in copies}) > 1:
+            skills = ", ".join(c.parent.parent.name for c in copies)
+            errors.append(f"{name} differs between copies in: {skills}")
+    return errors
+
+
 def main(skills_dir: Path) -> int:
     files = sorted(skills_dir.glob("*/SKILL.md"))
     if not files:
@@ -67,7 +83,10 @@ def main(skills_dir: Path) -> int:
             print(f"      warn:  {w}")
         failed += bool(errors)
     print(f"\n{len(files) - failed}/{len(files)} skills pass")
-    return 1 if failed else 0
+    drift = check_shared_copies(skills_dir)
+    for e in drift:
+        print(f"error: {e}")
+    return 1 if failed or drift else 0
 
 
 def self_test():
@@ -86,6 +105,16 @@ def self_test():
     assert lint("demo", long_desc)[1] and not lint("demo", long_desc)[0]
     long_body = good + "line\n" * MAX_BODY_LINES
     assert any("body is" in e for e in lint("demo", long_body)[0])
+
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        for skill in ("a", "b"):
+            (root / skill / "scripts").mkdir(parents=True)
+            (root / skill / "scripts" / "shared.py").write_text("x = 1\n")
+        assert check_shared_copies(root) == []
+        (root / "b" / "scripts" / "shared.py").write_text("x = 2\n")
+        assert check_shared_copies(root) == ["shared.py differs between copies in: a, b"]
     print("self-test passed")
 
 
