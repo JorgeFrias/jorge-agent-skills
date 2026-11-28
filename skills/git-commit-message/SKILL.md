@@ -63,3 +63,14 @@ Derive the optional `<scope>` from the active repository's structure and recent 
    - Use bullet points for multiple related changes.
 5. **Output**:
    - Present the commit message in a fenced `gitcommit` code block so it can be easily copied or used.
+
+---
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| `git diff --cached` is empty | Nothing is staged. Show `git status` and ask the user what to stage, or write the message from `git diff` if they asked for that. |
+| Not a git repository | Ask the user to describe the change, and write the message from that. |
+| The staged changes mix unrelated work | Say so, and suggest splitting them into separate commits with one message each. |
+| `git log` shows no scope convention (new repo) | Use the most affected folder name as the scope, or omit it. |

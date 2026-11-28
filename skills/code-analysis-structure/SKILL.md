@@ -171,6 +171,20 @@ python3 <skill-dir>/scripts/apply_moves.py <root> --map architecture-move-map.js
 
 ---
 
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| `collect_evidence.py` says `Unknown language(s)` | Pass only `swift`, `python` or `java` to `--lang`. For another language, tell the user it isn't supported and stop. |
+| `Not a directory: <root>` | Pass the project root, not a file. |
+| No git history, or a shallow clone | Re-run with `--no-git`, say that co-change evidence is missing, and lean on references and names. |
+| Evidence is thin or conflicting | Ask the user for the product's main areas (Stage 1, rule 7) instead of guessing. |
+| `apply_moves.py` refuses to execute (classic Xcode groups) | Give the user its list of moves to make in Xcode's navigator, or suggest Convert to Folder. Never edit `project.pbxproj`. |
+| The build or tests fail after a phase | Stop. Fix the imports or paths that phase broke, or revert it with `git restore --staged --worktree .`, before starting the next phase. |
+| The after-score didn't improve | Revisit the move map's shared modules and flagged files before writing the proposal. |
+
+---
+
 ## Checklist
 
 - [ ] Evidence collected, and ambiguous names checked by hand.

@@ -55,6 +55,17 @@ Report:
 - not filed because the user declined them, or because the run was unattended without `approved`;
 - failures.
 
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| `findings.json` is missing | Run code-analysis-security first, or ask the user for the path to their findings file. |
+| `render_tickets.py` fails to parse the file | Check it against the contract below (`{ "findings": [...] }`, required fields). Fix the producer, not the payloads. |
+| Connector not connected, or `gh` not signed in | Interactive: tell the user which one to connect (`gh auth login`, or the Atlassian or Trello connector) and stop. Unattended: stop and report it. |
+| The fingerprint search fails or times out | File nothing and report the error. A failed search would create duplicates. |
+| One create fails (bad field, missing permission, wrong priority name) | Keep filing the rest, list the failure with the platform's message, and check `priority_map` and the target in `.vuln-tickets.yml`. |
+| Unattended and `.security-scan/approved` is missing | File nothing. Report what would have been filed and that the first run must be interactive. |
+
 ---
 
 ## findings.json contract

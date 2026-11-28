@@ -267,3 +267,16 @@ Before declaring the refactoring complete, verify:
    - Re-run `python3 <skill-dir>/scripts/scan_project.py <target_directory>`.
    - Verify health score improvement and that all functions meet AST thresholds.
    - Run complete test suite to guarantee 100% backward compatibility and test stability.
+
+---
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| `Path '<path>' does not exist` / `Path not found` | Check the path from the current directory, or pass an absolute path. |
+| The project isn't Python or Swift | Tell the user the scanners only read Python and Swift. Apply the stages by hand. |
+| `measure_function_lengths.py` exits 1 | That only means some functions are over `--max-lines`. Read the list; it isn't an error. |
+| `Error parsing <file>` | The file has a syntax error or newer syntax than the running Python supports. Run it with the project's Python. |
+| The project has no tests | Write characterization tests for the target function before extracting anything, or ask the user before refactoring untested code. |
+| Tests fail after an extraction | Revert that one extraction with `git restore <file>`, then redo it smaller. Never change a test to fit the refactor. |

@@ -86,6 +86,19 @@ Tell the user it runs only while the app is open; a missed run happens at the ne
 
 ---
 
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| `--check` shows a tool as `MISSING` | Interactive: offer its `brew install` command. Unattended: scan without it and name the skipped check in the summary. |
+| A scanner is recorded as `error: ...` in `tools` | Read the message, fix the cause (network, auth, unsupported file), and re-run the scan. If it can't be fixed, report that check as failed, never as clean. |
+| `trivy image` fails to pull an image (offline, private registry, rate limit) | Re-run with `--no-images` and report the images as not scanned. For a private registry, ask the user to `docker login` first. |
+| `findings.json` is invalid after triage edits | Re-read the file, fix the JSON syntax at the reported position, and validate with `python3 -m json.tool <root>/.security-scan/findings.json`. |
+| The schedule's `git pull --ff-only` fails | Scan the current checkout and say in the summary that it may be stale. |
+| `create_scheduled_task` isn't available in this agent | Give the user the scheduled prompt and suggest cron or their agent's own scheduler. |
+
+---
+
 ## Checklist
 
 - [ ] Preflight shown; missing tools installed only with a yes, or reported as skipped.

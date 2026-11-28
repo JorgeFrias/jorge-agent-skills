@@ -57,4 +57,11 @@ Names follow `<domain>-<category>[-<specialization>]`, so typing `/code`, `/code
 
 1. Create `skills/<domain>-<category>[-<specialization>]/SKILL.md`, with frontmatter `name` matching the folder and a `description` saying when to use it.
 2. Keep it agent-agnostic: no client-specific paths or tool names; reference bundled files relatively (`./scripts/...`).
-3. Add it to the table above, commit, push, and run `./install.sh`.
+3. Give it numbered steps and an `## Error recovery` section with a table of failures and their fixes ("try again" doesn't count).
+4. Run the linter. It checks the frontmatter, description length, a body under 500 lines, numbered steps and the recovery table, and exits 1 on any error:
+
+   ```bash
+   python3 scripts/lint_skills.py
+   ```
+
+5. Add it to the table above, commit, push, and run `./install.sh`.

@@ -288,3 +288,16 @@ Before declaring testing work complete, verify:
 5. **Final Audit & Verification**:
    - Re-run [scan_test_coverage.py](./scripts/scan_test_coverage.py) on the modified module to confirm deficit score reduction.
    - Run full unit test suite to guarantee 100% test pass rate and backward stability.
+
+---
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| The project isn't Python or Swift | Tell the user only Python and Swift are scanned. Apply the 4-tier schema by hand. |
+| Every function shows `[UNTESTED]` | The tests weren't found. Re-run with `--tests-dir <tests_dir>`, or for Swift run from the repo root so the sibling `MyAppTests/` is found. |
+| `Error reading --xcresult` | Check the bundle path exists and came from a test run with coverage on. Otherwise drop `--xcresult` and say executed coverage is missing. |
+| `propose_test_schema.py`: `Error parsing file` | The file has a syntax error or newer syntax than the running Python supports. Run it with the project's Python, or fix the syntax first. |
+| `No matching functions found` | Check the `--function` spelling (`Type.method` for Swift methods), or drop `--function` to list them all. |
+| A new test fails | Decide if the test or the code is wrong. Fix the test only when it states the wrong contract; otherwise report the bug to the user. Never weaken an assertion to make it pass. |

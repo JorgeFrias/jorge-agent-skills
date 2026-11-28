@@ -220,6 +220,18 @@ Deliver a structured review using the standard template below.
 
 ---
 
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| `git merge-base main HEAD` fails (no `main`) | Use `master`, or the remote's default branch from `git symbolic-ref refs/remotes/origin/HEAD`. |
+| Not a git repository | Ask the user which files or diff to review. |
+| The branch diff is empty | Review `git diff` and `git diff --cached` instead. If those are empty too, tell the user there is nothing to review. |
+| The diff is too large to read in full | Review by `--stat`, highest-risk files first (auth, data, money, public APIs), and say in the report which files were skimmed. |
+| Tests or build can't run here (Step 4) | Say so in the report. Don't mark the change as verified. |
+
+---
+
 ## Repository-Specific Context
 
 Before concluding a review, check the active repository's local conventions if present (such as `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, design-system tokens, or workspace-specific rules/skills) so architectural, localization, and styling checks align with the codebase's own standards.

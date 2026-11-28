@@ -21,3 +21,11 @@ git branch --show-current && git status --short && git diff $(git merge-base mai
    - Business Logic & Domain Correctness
 
 3. Deliver the structured Senior Engineer Code Review Report with executive verdict, risk level, severity-tagged findings, and copy-paste ready diff solutions.
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| `git merge-base main HEAD` fails | Retry with `master`. If neither exists, use the remote default from `git symbolic-ref refs/remotes/origin/HEAD`. |
+| The branch is `main` itself, or has no commits ahead | Review uncommitted changes (`git diff`, `git diff --cached`), or tell the user there is nothing to review. |
+| The `code-review` skill isn't installed | Tell the user to install it with this repo's installer. |
