@@ -136,11 +136,13 @@ The coverage scanner computes multi-dimensional quality metrics across every pro
 
 When evaluating scanner output, prioritize candidates using this decision matrix:
 
-| Priority | Criteria | Characteristics | Recommended Action |
+| Severity | Criteria | Characteristics | Recommended Action |
 |---|---|---|---|
-| **P1 - Critical** | Score $> 80$, Status: `UNTESTED`, Routes / Auth / Billing | Public attack surfaces, money/access logic with zero tests. | Full 4-tier testing schema architecture (Stage 2). |
-| **P2 - High ROI** | Multi-branch functions with `[MONO_FIXTURE]` or `[MISSING_ERROR_PATH]` | Tested with only 1 scalar input; untested exception paths. | Parameterized `@pytest.mark.parametrize` matrix and error contract tests. |
-| **P3 - Moderate** | Leaf functions with `[MISSING_EDGE_CASES]` | Missing boundary value tests ($0, \pm 1$, `None`, empty string). | Add targeted boundary & null-safety unit tests. |
+| **`high`** | Score $> 80$, Status: `UNTESTED`, Routes / Auth / Billing | Public attack surfaces, money/access logic with zero tests. | Full 4-tier testing schema architecture (Stage 2). |
+| **`medium`** | Multi-branch functions with `[MONO_FIXTURE]` or `[MISSING_ERROR_PATH]` | Tested with only 1 scalar input; untested exception paths. | Parameterized `@pytest.mark.parametrize` matrix and error contract tests. |
+| **`low`** | Leaf functions with `[MISSING_EDGE_CASES]` | Missing boundary value tests ($0, \pm 1$, `None`, empty string). | Add targeted boundary & null-safety unit tests. |
+
+Report each candidate with this severity (the repo-wide scale in `AGENTS.md`; `critical` is reserved for code that is broken now, which a coverage scan never shows). Within a severity, order by the Test Deficit Score.
 | **P4 - Low / Ignore** | Simple getters, dataclass boilerplate, DB migrations | Pure data containers or generated code. | Exclude or maintain baseline regression test. |
 
 ---

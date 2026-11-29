@@ -132,10 +132,12 @@ Classify every issue using standard severity levels:
 
 | Tag | Severity | Definition & Action |
 | :--- | :--- | :--- |
-| 🔴 `[BLOCKER]` | Critical | Must be fixed before merging. Security flaws, data loss bugs, breaking architectural defects, crashes. |
-| 🟡 `[MAJOR]` | High/Medium | Strongly recommended fix. Missing test coverage for complex logic, performance bottlenecks, unhandled edge cases. |
-| 🔵 `[MINOR]` | Low | Polish & clean code. Code duplication, minor naming improvements, documentation gaps, small refactoring opportunities. |
-| 🟢 `[PRAISE]` | Commendation | Highlight excellent craftsmanship, clean abstractions, thoughtful edge-case handling, or thorough tests. |
+| 🔴 `critical` | Broken or exploitable now | Must be fixed before merging. Security flaws, data loss, crashes, breaking changes. |
+| 🟠 `high` | Likely to break | Fix before merging. Unhandled edge cases on a real code path, race conditions, wrong business logic. |
+| 🟡 `medium` | Worth fixing | Recommended. Missing tests on complex logic, slow paths, fragile design. |
+| 🔵 `low` | Polish | Optional. Naming, small duplication, documentation gaps, small refactors. |
+
+This is the repo-wide scale (see `AGENTS.md` at the repo root). Praise isn't a severity: put it in the "Strengths" section of the report.
 
 ### Step 4: Verification (Optional / Targeted)
 When relevant, run the repository's test suite or linters to verify there are no regressions (e.g., `pytest`, `npm test`, `npm run lint`, or the project's configured check commands).
@@ -152,8 +154,8 @@ Deliver a structured review using the standard template below.
 
 ## 1. Executive Summary & Verdict
 
-- **Overall Verdict**: [ ✅ APPROVED | ⚠️ APPROVED WITH SUGGESTIONS | ❌ CHANGES REQUESTED ]
-- **Risk Level**: [ LOW | MEDIUM | HIGH | CRITICAL ]
+- **Overall Verdict**: [ ✅ APPROVED | ⚠️ APPROVED WITH SUGGESTIONS | ❌ CHANGES REQUESTED ]. It follows from the findings: any `critical` or `high` → changes requested; only `medium` or `low` → approved with suggestions; none → approved.
+- **Findings**: `N critical, N high, N medium, N low`
 - **Summary**: 2-3 sentence high-level assessment of the changes, architectural impact, and overall quality.
 
 ---
@@ -169,7 +171,7 @@ Deliver a structured review using the standard template below.
 ## 3. Detailed Findings by Pillar
 
 ### 🏗️ Architecture & System Design
-- [ ] 🔴/🟡/🔵/🟢 **[SEVERITY]** `[path/to/file.py:L12-L34]`: **[Issue Title]**
+- [ ] 🔴/🟠/🟡/🔵 **`critical|high|medium|low`** `[path/to/file.py:L12-L34]`: **[Issue Title]**
   - **Context & Impact**: Why this is an issue and how it impacts scalability or maintainability.
   - **Recommendation**:
     ```python
@@ -177,7 +179,7 @@ Deliver a structured review using the standard template below.
     ```
 
 ### 🛡️ Security & Vulnerability Analysis
-- [ ] 🔴/🟡/🔵/🟢 **[SEVERITY]** `[path/to/file.py:L50-L65]`: **[Issue Title]**
+- [ ] 🔴/🟠/🟡/🔵 **`critical|high|medium|low`** `[path/to/file.py:L50-L65]`: **[Issue Title]**
   - **Context & Impact**: Explanation of the security vulnerability or attack vector.
   - **Recommendation**:
     ```python
@@ -185,37 +187,37 @@ Deliver a structured review using the standard template below.
     ```
 
 ### 🧹 Clean Code, Error Handling & Best Practices
-- [ ] 🔴/🟡/🔵/🟢 **[SEVERITY]** `[path/to/file.tsx:L20-L40]`: **[Issue Title]**
+- [ ] 🔴/🟠/🟡/🔵 **`critical|high|medium|low`** `[path/to/file.tsx:L20-L40]`: **[Issue Title]**
   - **Context & Impact**:
   - **Recommendation**:
 
 ### 🧩 Reusability & Shared Patterns
-- [ ] 🔴/🟡/🔵/🟢 **[SEVERITY]** `[path/to/file.tsx:L10-L25]`: **[Issue Title]**
+- [ ] 🔴/🟠/🟡/🔵 **`critical|high|medium|low`** `[path/to/file.tsx:L10-L25]`: **[Issue Title]**
   - **Context & Impact**: Opportunities to reuse existing utilities, design tokens, or components.
   - **Recommendation**:
 
 ### 🧪 Test Coverage & Edge Cases
-- [ ] 🔴/🟡/🔵/🟢 **[SEVERITY]** `[path/to/file.py:L80-L95]`: **[Issue Title]**
+- [ ] 🔴/🟠/🟡/🔵 **`critical|high|medium|low`** `[path/to/file.py:L80-L95]`: **[Issue Title]**
   - **Context & Impact**: Unhandled edge cases (e.g. empty lists, null values, timeout failures) or missing test suites.
   - **Recommendation**: Suggested test case or defensive check.
 
 ### 💼 Business Logic & Domain Correctness
-- [ ] 🔴/🟡/🔵/🟢 **[SEVERITY]** `[path/to/file.py:L100-L120]`: **[Issue Title]**
+- [ ] 🔴/🟠/🟡/🔵 **`critical|high|medium|low`** `[path/to/file.py:L100-L120]`: **[Issue Title]**
   - **Context & Impact**: Business rule alignment, data consistency, migration safety.
   - **Recommendation**:
 
 ---
 
-## 4. Strengths & Commendations 🟢
+## 4. Strengths
 - Highlight 2-3 specific aspects done exceptionally well (e.g., clean typing, thoughtful error messaging, modular abstractions).
 
 ---
 
 ## 5. Actionable Checklist for Merge Readiness
 
-- [ ] **Must-Fix (Blockers)**:
+- [ ] **Must fix (`critical`, `high`)**:
   - [ ] Fix issue 1...
-- [ ] **Recommended Improvements (Major/Minor)**:
+- [ ] **Recommended (`medium`, `low`)**:
   - [ ] Address suggestion 1...
 - [ ] **Tests to Add / Run**:
   - [ ] Add unit test for edge case X...

@@ -54,20 +54,8 @@ Names follow `<domain>-<category>[-<specialization>]`, so typing `/code`, `/code
 
 ## Adding a Skill
 
-1. Create `skills/<domain>-<category>[-<specialization>]/SKILL.md`, with frontmatter `name` matching the folder and a `description` saying when to use it.
-2. Keep it agent-agnostic: no client-specific paths or tool names; reference bundled files relatively (`./scripts/...`).
-3. Give it numbered steps and an `## Error recovery` section with a table of failures and their fixes ("try again" doesn't count).
-4. Run the linter. It checks the frontmatter, description length, a body under 500 lines, numbered steps and the recovery table, and exits 1 on any error:
+Follow [AGENTS.md](AGENTS.md): the rules every new skill must meet (standard frontmatter, numbered steps, an error-recovery table, scripts with tests, cheaper subagents for mechanical work, one report format and severity scale), and how to test it in a real run. Agents working in this repo read it on their own: `CLAUDE.md` imports it, and Codex, Cursor and others read `AGENTS.md`. Before committing:
 
-   ```bash
-   python3 scripts/lint_skills.py
-   ```
-
-5. Add it to the table above, commit, push, and run `./install.sh`.
-
-## Cheaper Models for Simple Work
-
-A skill can hand a mechanical job to a subagent that runs on a smaller model. The subagent keeps the large output (a diff, scanner results) out of the main conversation. For example, `git-commit-message` hands off to `agents/commit-writer.md` (Haiku).
-
-- **The skill stays agent-agnostic.** Its body says in plain words: "if a subagent named `X` exists, delegate to it; otherwise do the steps yourself". No `model:` or `context:` fields go in `SKILL.md`. Only Claude Code reads them, and the Agent Skills validator rejects them.
-- **The model lives in the subagent file**, in each agent's own format. `agents/*.md` is Claude Code's format, and Cursor reads `.claude/agents/` too. Codex (`.codex/agents/*.toml`), Antigravity (`~/.gemini/config/agents/*.md`, `model: flash`) and OpenCode (`mode: subagent`) each need their own copy under the same name. That isn't generated yet, so in those agents the skill falls back to doing the work itself.
+```bash
+python3 scripts/lint_skills.py
+```
