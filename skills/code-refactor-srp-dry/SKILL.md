@@ -112,9 +112,9 @@ When evaluating scanner output, prioritize candidates using this decision matrix
 | **`high`** | Score > 100, CC > 15, Lines > 80 | High-churn business orchestrator, massive branching, difficult to test. | Full 3-stage SRP decomposition into dedicated domain services and helpers. |
 | **`medium`** | Multi-file Clones ($\ge 10$ lines) | Identical logic duplicated across 2+ sibling modules or blueprints. | Extract shared utility or base service into a common module (Stage 3). |
 | **`low`** | Lines 30–60, CC $\le 8$ | Leaf functions with linear procedural steps or formatting loops. | Inline helper extraction (pure predicates, formatting helpers). |
+| **Ignore (not reported)** | Test fixtures, DB migrations | Repetitive test setups or auto-generated database migration scripts. | Exclude with `--exclude-tests` or `--exclude versions`. |
 
 Report each candidate with this severity (the repo-wide scale in `AGENTS.md`; `critical` is reserved for code that is broken now, which a refactoring scan never shows). Within a severity, order by the Refactoring Priority Score.
-| **P4 - Low / Ignore** | Test fixtures, DB migrations | Repetitive test setups or auto-generated database migration scripts. | Exclude with `--exclude-tests` or `--exclude versions`. |
 
 ---
 

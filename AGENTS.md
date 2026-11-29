@@ -45,7 +45,7 @@ Every skill reports the same way, so a reader, or another skill, knows where to 
 
 1. **Outcome first**: one or two sentences answering the request, with numbers, not adjectives ("2 high findings; 1 blocks merge", "8/8 pass").
 2. **Scope**: what was examined (branch and base, folders, tools run), and **every check that was skipped or failed**. A skipped check must never read as "nothing found".
-3. **Findings, most severe first.** Each one gives: severity, `path:line`, a short title, why it matters here (impact, not the rule's generic text), and the concrete fix.
+3. **Findings, most severe first.** Each one gives: severity, `path:line` (or a line range), a short title, why it matters here (impact, not the rule's generic text), and the concrete fix.
 4. **Next step**: the decision or action left to the user. Offer actions (file tickets, apply the fix); don't take them unasked.
 5. **Limits**: what wasn't checked or verified, in one line.
 
@@ -53,8 +53,8 @@ Every skill reports the same way, so a reader, or another skill, knows where to 
 
 | Severity | Means |
 |---|---|
-| `critical` | Exploitable, data loss, or broken for users. Fix before merging or shipping. |
-| `high` | Likely to cause bugs, outages or real risk. Fix soon. |
+| `critical` | Broken or exploitable now: data loss, security hole, crash. Stop and fix it first. |
+| `high` | Likely to cause bugs, outages or real risk. Fix before merging or shipping. |
 | `medium` | Worth fixing; real cost if left (missing tests on complex logic, slow paths). |
 | `low` | Polish: naming, small duplication, docs. |
 

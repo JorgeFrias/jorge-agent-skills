@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Unit tests for render_tickets.py: filtering, ordering, body contents and contract checks."""
+
+import io
+import json
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+
+import render_tickets
+
+
+def finding(fp, severity="high", **extra):
+    f = {"fingerprint": fp, "severity": severity, "title": "SQL injection", "location": "app.py:3",
+         "description": "d", "fix": "use params", "tool": "semgrep", "rule_id": "r1"}
+    f.update(extra)
+    return f
+
+
+def run_main(findings):
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp, "findings.json")
+        path.write_text(json.dumps({"findings": findings}))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = render_tickets.main([str(path), "--min-severity", "medium"])
+    return code, out.getvalue(), err.getvalue()
+
+
+class TestRender(unittest.TestCase):
+    def test_orders_by_severity_and_drops_false_positives_and_lower(self):
+        fs = [finding("fp1", "medium"), finding("fp2", "critical"), finding("fp3", "low"),
+              finding("fp4", "high", triage="false_positive")]
+        self.assertEqual([t["fingerprint"] for t in render_tickets.render(fs, "medium")], ["fp2", "fp1"])
+
+    def test_body_carries_fingerprint_and_optional_fields(self):
+        f = finding("fp1", other_locations=["app.py:9"], severity_reason="reachable", references=["https://x"])
+        body = render_tickets.render([f], "low")[0]["body"]
+        self.assertTrue(body.endswith("Fingerprint: fp1"))
+        for text in ("`app.py:3` (also `app.py:9`)", "**Why this severity:** reachable", "- https://x"):
+            self.assertIn(text, body)
+
+    def test_title_is_capped(self):
+        t = render_tickets.render([finding("fp1", title="x" * 400)], "low")[0]["title"]
+        self.assertEqual(len(t), 250)
+
+
+class TestContract(unittest.TestCase):
+    def test_valid_file_renders(self):
+        code, out, _ = run_main([finding("fp1")])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)[0]["fingerprint"], "fp1")
+
+    def test_missing_field_and_bad_severity_are_reported_not_crashed(self):
+        broken = finding("fp1")
+        del broken["fix"]
+        code, out, err = run_main([broken, finding("fp2", severity="urgent")])
+        self.assertEqual(code, 1)
+        self.assertEqual(out, "")
+        self.assertIn("finding 0: missing fix", err)
+        self.assertIn("finding 1: severity 'urgent'", err)
+
+
+if __name__ == "__main__":
+    unittest.main()

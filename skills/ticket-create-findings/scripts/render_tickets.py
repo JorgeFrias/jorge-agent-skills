@@ -14,6 +14,19 @@ import json
 import sys
 
 SEVERITIES = ["critical", "high", "medium", "low"]
+REQUIRED = ["fingerprint", "severity", "title", "location", "description", "fix", "tool", "rule_id"]
+
+
+def problems(findings):
+    """Contract violations, one line each; findings.json can come from any skill."""
+    out = []
+    for i, f in enumerate(findings):
+        missing = [k for k in REQUIRED if not f.get(k)]
+        if missing:
+            out.append(f"finding {i}: missing {', '.join(missing)}")
+        elif f["severity"] not in SEVERITIES:
+            out.append(f"finding {i}: severity {f['severity']!r} is not one of {', '.join(SEVERITIES)}")
+    return out
 
 
 def body(f):
@@ -50,7 +63,12 @@ def main(argv=None):
     args = ap.parse_args(argv)
     with open(args.findings) as fh:
         data = json.load(fh)
-    print(json.dumps(render(data.get("findings", []), args.min_severity), indent=2))
+    findings = data.get("findings", [])
+    bad = problems(findings)
+    if bad:
+        print("findings.json does not match the contract:\n" + "\n".join(bad), file=sys.stderr)
+        return 1
+    print(json.dumps(render(findings, args.min_severity), indent=2))
     return 0
 
 

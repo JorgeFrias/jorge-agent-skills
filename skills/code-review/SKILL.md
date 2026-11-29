@@ -1,6 +1,6 @@
 ---
 name: code-review
-description: Perform a comprehensive, senior-level code review of the changes on any git branch or worktree (default: the current one) against its base branch, evaluating architecture, security, clean code practices, reusability, test coverage, edge cases, and business logic integrity.
+description: Perform a comprehensive, senior-level code review of the changes on any git branch or worktree (default: the current one) against its base branch or a commit you name, evaluating architecture, security, clean code practices, reusability, test coverage, edge cases, and business logic integrity.
 ---
 
 # Senior Software Engineer Code Review Skill
@@ -107,7 +107,7 @@ Never assume the base is `main`. Run the commands from the folder being reviewed
    ```bash
    git branch --show-current   # empty in detached HEAD: use HEAD
    ```
-2. **Pick the base**, taking the first that works, and say in the report which one you used:
+2. **Pick the base** (a branch or a commit), taking the first that works, and say in the report which one you used:
    1. The base the user named.
    2. The target's pull request base, if it has one: `gh pr view <target> --json baseRefName -q .baseRefName` (skip this if `gh` is missing or there's no PR).
    3. The remote's default branch: `git symbolic-ref --short refs/remotes/origin/HEAD`.
@@ -118,7 +118,7 @@ Never assume the base is `main`. Run the commands from the folder being reviewed
    git diff --stat $MB..<target>
    git diff $MB..<target>
    ```
-4. **If the target is the current checkout**, also review uncommitted work:
+4. **If the target is the current checkout** (`git rev-parse <target>` equals `git rev-parse HEAD`), also review uncommitted work:
    ```bash
    git status --short && git diff && git diff --cached
    ```
@@ -162,6 +162,7 @@ Deliver a structured review using the standard template below.
 
 ## 2. Change Summary & Scope
 - **Compared**: `<target>` against `<base>` (how the base was picked), plus uncommitted changes if any
+- **Checks run / skipped**: e.g. `pytest` 42/42 pass; lint not run (no config). A skipped check is never "verified".
 - **Files Changed**: `X files (+Y lines, -Z lines)`
 - **Key Modules Affected**: (e.g., `src/services/`, `src/components/`, `db/models.py`)
 - **Primary Objective**: Brief recap of what this branch accomplishes.
@@ -169,6 +170,8 @@ Deliver a structured review using the standard template below.
 ---
 
 ## 3. Detailed Findings by Pillar
+
+Within each pillar, list findings most severe first. Write "No findings." under a pillar with none.
 
 ### 🏗️ Architecture & System Design
 - [ ] 🔴/🟠/🟡/🔵 **`critical|high|medium|low`** `[path/to/file.py:L12-L34]`: **[Issue Title]**
@@ -221,6 +224,12 @@ Deliver a structured review using the standard template below.
   - [ ] Address suggestion 1...
 - [ ] **Tests to Add / Run**:
   - [ ] Add unit test for edge case X...
+
+---
+
+## 6. Next Step & Limits
+- **Next step**: the decision left to the user. Offer actions (apply a fix, file tickets); don't take them.
+- **Limits**: what wasn't checked or verified, in one line.
 ```
 
 ---
@@ -233,7 +242,7 @@ Deliver a structured review using the standard template below.
 | `git merge-base` finds nothing (unrelated histories, shallow clone) | Run `git fetch --unshallow` or fetch the base branch, then retry. If that fails, ask the user for the base commit. |
 | The named target branch doesn't exist locally | Try `origin/<target>` after `git fetch`. If it isn't there either, ask the user. |
 | Not a git repository | Ask the user which files or diff to review. |
-| The target is the base itself, or the branch diff is empty | Review only the uncommitted changes. If there are none, tell the user there is nothing to review. |
+| The target is the base itself, or the branch diff is empty | Review the uncommitted changes. If there are none, ask the user for a base commit to review recent work, offering the last few commits (`git log --oneline -n 10`) or `@{upstream}` if the branch is ahead of it. |
 | The diff is too large to read in full | Review by `--stat`, highest-risk files first (auth, data, money, public APIs), and say in the report which files were skimmed. |
 | Tests or build can't run here (Step 4) | Say so in the report. Don't mark the change as verified. |
 

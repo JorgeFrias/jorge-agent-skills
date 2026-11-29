@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   skills:
     runs-on: ubuntu-latest
@@ -18,7 +21,7 @@ jobs:
         # tests import sibling modules, so run them from each scripts folder
         run: |
           for d in skills/*/scripts; do
-            ls "$d"/test_*.py >/dev/null 2>&1 || continue
+            ls "$d"/test_*.py >/dev/null 2>&1 || { echo "::warning::$d has scripts but no tests"; continue; }
             echo "== $d"
             (cd "$d" && python3 -m unittest discover -p 'test_*.py') || exit 1
           done
