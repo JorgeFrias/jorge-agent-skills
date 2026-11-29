@@ -143,7 +143,7 @@ When evaluating scanner output, prioritize candidates using this decision matrix
 | **`low`** | Leaf functions with `[MISSING_EDGE_CASES]` | Missing boundary value tests ($0, \pm 1$, `None`, empty string). | Add targeted boundary & null-safety unit tests. |
 | **Ignore (not reported)** | Simple getters, dataclass boilerplate, DB migrations | Pure data containers or generated code. | Exclude or maintain baseline regression test. |
 
-Report each candidate with this severity (the repo-wide scale in `AGENTS.md`; `critical` is reserved for code that is broken now, which a coverage scan never shows). Within a severity, order by the Test Deficit Score.
+Report each candidate with this severity ([the shared scale](../skill-review/references/skill-rules.md); `critical` is reserved for code that is broken now, which a coverage scan never shows). Within a severity, order by the Test Deficit Score.
 
 ---
 

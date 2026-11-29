@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Lint skills
-        run: python3 scripts/lint_skills.py --self-test && python3 scripts/lint_skills.py
+        run: python3 skills/skill-review/scripts/lint_skills.py skills
       - name: Script unit tests
         # tests import sibling modules, so run them from each scripts folder
         run: |

@@ -114,7 +114,7 @@ When evaluating scanner output, prioritize candidates using this decision matrix
 | **`low`** | Lines 30–60, CC $\le 8$ | Leaf functions with linear procedural steps or formatting loops. | Inline helper extraction (pure predicates, formatting helpers). |
 | **Ignore (not reported)** | Test fixtures, DB migrations | Repetitive test setups or auto-generated database migration scripts. | Exclude with `--exclude-tests` or `--exclude versions`. |
 
-Report each candidate with this severity (the repo-wide scale in `AGENTS.md`; `critical` is reserved for code that is broken now, which a refactoring scan never shows). Within a severity, order by the Refactoring Priority Score.
+Report each candidate with this severity ([the shared scale](../skill-review/references/skill-rules.md); `critical` is reserved for code that is broken now, which a refactoring scan never shows). Within a severity, order by the Refactoring Priority Score.
 
 ---
 

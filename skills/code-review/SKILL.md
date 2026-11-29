@@ -138,7 +138,7 @@ Classify every issue using standard severity levels:
 | 🟡 `medium` | Worth fixing | Recommended. Missing tests on complex logic, slow paths, fragile design. |
 | 🔵 `low` | Polish | Optional. Naming, small duplication, documentation gaps, small refactors. |
 
-This is the repo-wide scale (see `AGENTS.md` at the repo root). Praise isn't a severity: put it in the "Strengths" section of the report.
+This is [the shared scale](../skill-review/references/skill-rules.md). Praise isn't a severity: put it in the "Strengths" section of the report.
 
 **The verdict follows from the findings:** any `critical` or `high` → ❌ changes requested; only `medium` or `low` → ⚠️ approved with suggestions; none → ✅ approved.
 

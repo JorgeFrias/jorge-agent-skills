@@ -39,11 +39,12 @@ Names follow `<domain>-<category>[-<specialization>]`, so typing `/code`, `/code
 | `code-analysis-security` | Scans code, dependencies, secrets and Docker files/images (semgrep, osv-scanner, gitleaks, trivy), triages the results, and can run on a schedule. |
 | `ticket-create-findings` | Files tickets for security findings in Jira, Trello or GitHub Issues, skipping any that already have one. |
 | `git-commit-message` | Writes a Conventional Commit message from the staged diff. |
+| `skill-review` | Reviews skills in any repo against this repo's rulebook (shape, steps, error recovery, tests, report format), and fixes them on request. |
 | `plan-grill-me` | Interviews you about a task, one decision at a time, until the plan is clear. |
 
 ### Requirements
 
-- **Python 3** for the skills with scripts (`code-analysis-*`, `code-refactor-srp-dry`, `ticket-create-findings`).
+- **Python 3** for the skills with scripts (`code-analysis-*`, `code-refactor-srp-dry`, `skill-review`, `ticket-create-findings`).
 - **`code-analysis-security`**: semgrep, osv-scanner, gitleaks and trivy. Its `--check` step lists what's missing with the `brew install` command.
 - **`ticket-create-findings`**: a `.vuln-tickets.yml` in the target repo, plus the Atlassian or Trello connector, or `gh auth login` for GitHub Issues.
 
@@ -57,5 +58,5 @@ Names follow `<domain>-<category>[-<specialization>]`, so typing `/code`, `/code
 Follow [AGENTS.md](AGENTS.md): the rules every new skill must meet (standard frontmatter, numbered steps, an error-recovery table, scripts with tests, cheaper subagents for mechanical work, one report format and severity scale), and how to test it in a real run. Agents working in this repo read it on their own: `CLAUDE.md` imports it, and Codex, Cursor and others read `AGENTS.md`. Before committing:
 
 ```bash
-python3 scripts/lint_skills.py
+python3 skills/skill-review/scripts/lint_skills.py skills
 ```
