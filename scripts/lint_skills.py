@@ -19,7 +19,7 @@ LIST_ITEM = {n: re.compile(rf"^\s*{n}\.\s", re.M) for n in (1, 2)}
 BLOCK_SCALAR = re.compile(r"^description:\s*[>|][-+]?\s*\n((?:[ \t]+.*(?:\n|$))+)", re.M)
 
 
-FENCE = re.compile(r"^```.*?^```", re.S | re.M)
+FENCE = re.compile(r"^[ \t]*(```|~~~).*?^[ \t]*\1", re.S | re.M)
 
 
 def has_steps(body: str) -> bool:
@@ -130,6 +130,9 @@ def self_test():
     assert any("numbered steps" in e for e in lint("demo", one_item)[0])
     fenced = good.replace("## Step 1: Run", "## Run\n```\n1. a\n```\n  2. b")
     assert any("numbered steps" in e for e in lint("demo", fenced)[0]), "a '1.' in a code fence is not a step"
+    for fence in ("  ```", "~~~"):
+        hidden = good.replace("## Step 1: Run", f"## Run\n{fence}\n1. a\n2. b\n{fence}")
+        assert any("numbered steps" in e for e in lint("demo", hidden)[0]), fence
     two_items = good.replace("## Step 1: Run", "## Run\n1. first\n2. second")
     assert not any("numbered steps" in e for e in lint("demo", two_items)[0])
     folded = good.replace("description: Does one job.", "description: >\n  Does one\n  job well.")

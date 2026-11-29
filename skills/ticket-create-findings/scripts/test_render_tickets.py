@@ -66,10 +66,16 @@ class TestContract(unittest.TestCase):
             code, out, err = run_main(raw=raw)
             self.assertEqual((code, out), (1, ""), raw)
             self.assertIn('top level must be {"findings": [...]}', err)
-        code, _, err = run_main(["x", finding(["not", "a", "string"])])
+        code, _, err = run_main(["x", finding(["not", "a", "string"]), finding([]), finding({})])
         self.assertEqual(code, 1)
         self.assertIn("finding 0: not an object", err)
-        self.assertIn("finding 1: fingerprint must be a string", err)
+        for i in (1, 2, 3):
+            self.assertIn(f"finding {i}: fingerprint must be a string", err)
+
+    def test_invalid_json_is_reported_not_crashed(self):
+        code, out, err = run_main(raw="{not json")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("findings.json is not valid JSON", err)
 
     def test_duplicate_fingerprint_and_both_errors_on_one_finding(self):
         broken = finding("fp1", severity="urgent")

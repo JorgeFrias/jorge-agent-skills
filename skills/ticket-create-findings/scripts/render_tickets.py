@@ -32,7 +32,7 @@ def problems(data):
         if f.get("severity") and f["severity"] not in SEVERITIES:
             out.append(f"finding {i}: severity {f['severity']!r} is not one of {', '.join(SEVERITIES)}")
         fp = f.get("fingerprint")
-        if fp and not isinstance(fp, str):
+        if fp is not None and not isinstance(fp, str):  # [] and {} are unhashable too
             out.append(f"finding {i}: fingerprint must be a string")
         elif fp in seen:  # duplicates would file two tickets for one finding
             out.append(f"finding {i}: duplicate fingerprint {fp!r}")
@@ -74,7 +74,11 @@ def main(argv=None):
     ap.add_argument("--min-severity", default="high", choices=SEVERITIES)
     args = ap.parse_args(argv)
     with open(args.findings) as fh:
-        data = json.load(fh)
+        try:
+            data = json.load(fh)
+        except json.JSONDecodeError as e:
+            print(f"findings.json is not valid JSON: {e}", file=sys.stderr)
+            return 1
     bad = problems(data)
     if bad:
         print("findings.json does not match the contract:\n" + "\n".join(bad), file=sys.stderr)

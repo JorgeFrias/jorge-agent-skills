@@ -88,7 +88,7 @@ This skill guides the agent in executing high-caliber, senior-level code reviews
                            │
                            ▼
 ┌────────────────────────────────────────────────────────┐
-│ STEP 4: Automated Sanity Verification                  │
+│ STEP 4: Run the Repository's Checks                    │
 │ - Run the repo's checks unless told not to             │
 └──────────────────────────┬─────────────────────────────┘
                            │
@@ -143,10 +143,10 @@ This is the repo-wide scale (see `AGENTS.md` at the repo root). Praise isn't a s
 **The verdict follows from the findings:** any `critical` or `high` → ❌ changes requested; only `medium` or `low` → ⚠️ approved with suggestions; none → ✅ approved.
 
 ### Step 4: Run the Repository's Checks
-Run the repository's configured checks (e.g., `pytest`, `npm test`, `npm run lint`, its CI commands) unless the user says not to, or they would change files or anything outside the repo. List every check as run (with its result) or skipped (with why) in the report.
+Run the repository's configured checks (e.g., `pytest`, `npm test`, `npm run lint`, its CI commands) unless the user says not to, or they would change tracked files or anything outside the repo (gitignored caches and build output are fine). List every check as run (with its result) or skipped (with why) in the report.
 
 ### Step 5: Generate the Senior Code Review Report
-Deliver a structured review using the standard template below.
+Deliver a structured review using the standard template below. If these instructions themselves are unclear or wrong (for example when reviewing this skill), list that after the report under "Skill notes", not as findings.
 
 ---
 
@@ -221,7 +221,7 @@ Within each pillar, list findings most severe first. Write "No findings." under 
 
 ## 5. Tests to Add
 
-- [ ] Add unit test for edge case X... (the findings in section 3 are the fix checklist; don't repeat them here)
+- [ ] Add unit test for edge case X... (the tests that would catch section 3's findings, plus other gaps. A missing test that matters is also a finding in section 3, with its severity; the fixes themselves aren't repeated here.)
 
 ---
 
