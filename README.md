@@ -14,7 +14,7 @@ git clone https://github.com/JorgeFrias/agent-skills.git
 cd agent-skills && ./install.sh
 ```
 
-`install.sh` symlinks each skill into `~/.claude/skills/`, and the `skills/` folder into `~/.agents/skills`, `~/.gemini/config/skills` and `~/.gemini/antigravity/skills`. It is safe to re-run and leaves your other skills alone.
+`install.sh` symlinks each skill into `~/.claude/skills/`, and the `skills/` folder into `~/.agents/skills`, `~/.gemini/config/skills` and `~/.gemini/antigravity/skills`. It also symlinks each subagent in `agents/` into `~/.claude/agents/`. It is safe to re-run and leaves your other skills alone. If a real folder with the same name as one of these skills is already in `~/.claude/skills/`, it skips that skill with a warning, because the old copy would win.
 
 **To just use them** (installs a copy; pick one, and don't mix it with `install.sh`, or every skill shows up twice):
 
@@ -64,3 +64,10 @@ Names follow `<domain>-<category>[-<specialization>]`, so typing `/code`, `/code
    ```
 
 5. Add it to the table above, commit, push, and run `./install.sh`.
+
+## Cheaper Models for Simple Work
+
+A skill can hand a mechanical job to a subagent that runs on a smaller model. The subagent keeps the large output (a diff, scanner results) out of the main conversation. For example, `git-commit-message` hands off to `agents/commit-writer.md` (Haiku).
+
+- **The skill stays agent-agnostic.** Its body says in plain words: "if a subagent named `X` exists, delegate to it; otherwise do the steps yourself". No `model:` or `context:` fields go in `SKILL.md`. Only Claude Code reads them, and the Agent Skills validator rejects them.
+- **The model lives in the subagent file**, in each agent's own format. `agents/*.md` is Claude Code's format, and Cursor reads `.claude/agents/` too. Codex (`.codex/agents/*.toml`), Antigravity (`~/.gemini/config/agents/*.md`, `model: flash`) and OpenCode (`mode: subagent`) each need their own copy under the same name. That isn't generated yet, so in those agents the skill falls back to doing the work itself.

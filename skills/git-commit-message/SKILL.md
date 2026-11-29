@@ -47,6 +47,8 @@ Derive the optional `<scope>` from the active repository's structure and recent 
 
 ## 3. Workflow for Generating Commit Messages
 
+**Delegate first.** If your agent has a subagent named `commit-writer` (possibly prefixed with a plugin name, such as `jorge:commit-writer`), hand it the whole job: tell it whether to use staged or unstaged changes, then present the message it returns as is. It runs on a small, cheap model and keeps the diff out of this conversation, so don't re-read the diff yourself to check it. If it returns `NO_CHANGES`, follow the error-recovery row for an empty diff. If there is no such subagent, do the steps below yourself.
+
 1. **Inspect Changes**:
    - Run `git status`, `git diff`, or `git diff --cached` to inspect exact code modifications.
    - Optionally check `git log --oneline -n 15` to match repository style and existing scope names.
@@ -73,4 +75,5 @@ Derive the optional `<scope>` from the active repository's structure and recent 
 | `git diff --cached` is empty | Nothing is staged. Show `git status` and ask the user what to stage, or write the message from `git diff` if they asked for that. |
 | Not a git repository | Ask the user to describe the change, and write the message from that. |
 | The staged changes mix unrelated work | Say so, and suggest splitting them into separate commits with one message each. |
+| The `commit-writer` subagent fails or returns a malformed message | Do the steps yourself instead. |
 | `git log` shows no scope convention (new repo) | Use the most affected folder name as the scope, or omit it. |

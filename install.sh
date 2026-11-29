@@ -44,9 +44,36 @@ done
 for skill_path in "${SKILLS_DIR}"/*; do
   if [[ -d "${skill_path}" ]]; then
     skill_name="$(basename "${skill_path}")"
-    ln -sfn "${skill_path}" "${CLAUDE_SKILLS_DIR}/${skill_name}"
+    dest="${CLAUDE_SKILLS_DIR}/${skill_name}"
+    # a real folder here is the user's own copy: ln would nest the link inside it and the old copy would win
+    if [[ -e "${dest}" && ! -L "${dest}" ]]; then
+      echo "Warning: skipped ${skill_name}: ${dest} is a real folder that shadows this repo's skill. Move it away and re-run." >&2
+      continue
+    fi
+    ln -sfn "${skill_path}" "${dest}"
   fi
 done
+
+# 2b. Claude Code subagents (~/.claude/agents/<name>.md), which skills delegate to by name
+AGENTS_DIR="${SCRIPT_DIR}/agents"
+CLAUDE_AGENTS_DIR="${HOME}/.claude/agents"
+if [[ -d "${AGENTS_DIR}" ]]; then
+  echo "Configuring Claude Code subagents..."
+  mkdir -p "${CLAUDE_AGENTS_DIR}"
+  for existing in "${CLAUDE_AGENTS_DIR}"/*; do
+    if [[ -L "${existing}" && ! -e "${existing}" && "$(readlink "${existing}" || true)" == "${AGENTS_DIR}/"* ]]; then
+      rm -f "${existing}"
+    fi
+  done
+  for agent_path in "${AGENTS_DIR}"/*.md; do
+    dest="${CLAUDE_AGENTS_DIR}/$(basename "${agent_path}")"
+    if [[ -e "${dest}" && ! -L "${dest}" ]]; then
+      echo "Warning: skipped ${dest}: a real file shadows this repo's agent. Move it away and re-run." >&2
+    elif [[ -e "${agent_path}" ]]; then
+      ln -sfn "${agent_path}" "${dest}"
+    fi
+  done
+fi
 
 # 3. Register portable path in Antigravity ~/.gemini/config/skills.json
 if [[ "${SKILLS_DIR}" == "${HOME}"* ]]; then
@@ -96,3 +123,4 @@ echo "✓ Global skills configured for Antigravity and Claude Code!"
 echo "Antigravity skills folder: ${CONFIG_DIR}/skills -> ${SKILLS_DIR}"
 echo "Antigravity JSON config:   ${SKILLS_JSON}"
 echo "Claude Code skills folder: ${CLAUDE_SKILLS_DIR}"
+echo "Claude Code agents folder: ${CLAUDE_AGENTS_DIR}"
