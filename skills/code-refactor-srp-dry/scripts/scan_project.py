@@ -5,7 +5,7 @@ scan_project.py
 Whole-project scanner for Single Responsibility Principle (SRP) and Don't Repeat Yourself (DRY)
 improvement opportunities.
 
-Analyzes Python and Swift codebases for:
+Analyzes Python, Swift, JavaScript and TypeScript codebases for:
 - SRP Violations: Bloated functions, high cyclomatic complexity, argument overload, class bloat.
 - DRY Violations: Duplicate code blocks (token/line window hashing), duplicate literal collections.
 - Hotspot Ranking: Scores files and functions to prioritize refactoring candidates.
@@ -20,7 +20,8 @@ Examples:
     python scan_project.py api/ --format json
     python scan_project.py App/ --lang swift --exclude-tests --skip-view-builders
 
-Swift files are parsed by swift_analyzer.py (a dependency-free lexer and brace parser), Python files by `ast`.
+Swift files are parsed by swift_analyzer.py and JavaScript/TypeScript files by js_analyzer.py (dependency-free
+lexers and bracket parsers), Python files by `ast`.
 """
 
 import ast
@@ -37,9 +38,15 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from swift_analyzer import SwiftFileAnalyzer  # noqa: E402
+from js_analyzer import JsFileAnalyzer  # noqa: E402
 
 # Source file extension -> language name.
-LANGUAGE_EXTENSIONS = {".py": "python", ".swift": "swift"}
+LANGUAGE_EXTENSIONS = {
+    ".py": "python",
+    ".swift": "swift",
+    **dict.fromkeys((".js", ".jsx", ".mjs", ".cjs"), "javascript"),
+    **dict.fromkeys((".ts", ".tsx", ".mts", ".cts"), "typescript"),
+}
 
 
 # Default directories and file patterns to ignore
@@ -75,6 +82,10 @@ DEFAULT_IGNORED_DIRS = {
     "Pods",
     "Carthage",
     "xcuserdata",
+    # JavaScript / TypeScript
+    ".next",
+    ".nuxt",
+    "coverage",
 }
 
 # Directories whose name ends with one of these are bundles, not source folders.
@@ -85,6 +96,7 @@ DEFAULT_IGNORED_FILE_PATTERNS = {
     "*.pyo",
     "*.pyd",
     "*.min.js",
+    "*.d.ts",
     "*.map",
 }
 
@@ -100,7 +112,8 @@ class FunctionMetric:
     param_count: int
     is_method: bool = False
     parent_class: Optional[str] = None
-    # "function" for Python; "func", "init", "deinit", "subscript" or "property" (computed) for Swift.
+    # "function" for Python; "func", "init", "deinit", "subscript" or "property" (computed) for Swift;
+    # "function", "arrow" or "method" for JavaScript / TypeScript.
     kind: str = "function"
     # Swift: returns `some View` (a SwiftUI body or view builder). See `--skip-view-builders`.
     is_view_builder: bool = False
@@ -367,6 +380,8 @@ class CodeASTAnalyzer:
 class SwiftCodeAnalyzer:
     """Same interface as `CodeASTAnalyzer`, for a `.swift` file (see swift_analyzer.py)."""
 
+    file_analyzer = SwiftFileAnalyzer
+
     def __init__(self, file_path: Path, relative_path: str):
         self.file_path = file_path
         self.relative_path = relative_path
@@ -380,7 +395,7 @@ class SwiftCodeAnalyzer:
     def analyze(self) -> bool:
         try:
             self.content = self.file_path.read_text(encoding="utf-8")
-            self._analyzer = SwiftFileAnalyzer(self.content).analyze()
+            self._analyzer = self.file_analyzer(self.content).analyze()
         except Exception as e:
             self.error = str(e)
             return False
@@ -419,7 +434,13 @@ class SwiftCodeAnalyzer:
         return self._analyzer.normalized_lines() if self._analyzer else []
 
 
-ANALYZERS = {"python": CodeASTAnalyzer, "swift": SwiftCodeAnalyzer}
+class JsCodeAnalyzer(SwiftCodeAnalyzer):
+    """Same interface as `CodeASTAnalyzer`, for a JavaScript or TypeScript file (see js_analyzer.py)."""
+
+    file_analyzer = JsFileAnalyzer
+
+
+ANALYZERS = {"python": CodeASTAnalyzer, "swift": SwiftCodeAnalyzer, "javascript": JsCodeAnalyzer, "typescript": JsCodeAnalyzer}
 
 
 class DuplicateCodeScanner:
@@ -605,6 +626,10 @@ class ProjectScanner:
             # Swift / Xcode: `FooTests.swift`, `MyAppTests/`, `MyAppUITests/`
             or path.name.endswith(("Tests.swift", "Test.swift"))
             or any(part.endswith("Tests") for part in path.parts)
+            # JavaScript / TypeScript: `foo.test.ts`, `foo.spec.jsx`, `__tests__/`
+            or ".test." in path.name
+            or ".spec." in path.name
+            or "__tests__" in parts
         )
         if self.exclude_tests and is_test:
             return True
@@ -988,7 +1013,7 @@ def format_json_output(scanner: ProjectScanner, top_n: int) -> str:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Scan a Python or Swift project for SRP & DRY refactoring opportunities."
+        description="Scan a Python, Swift, JavaScript or TypeScript project for SRP & DRY refactoring opportunities."
     )
     parser.add_argument(
         "path",
@@ -1051,9 +1076,10 @@ def main():
     )
     parser.add_argument(
         "--lang",
-        choices=["auto", "python", "swift"],
+        choices=["auto", "python", "swift", "javascript", "typescript", "js"],
         default="auto",
-        help="Language to scan: auto (every supported file), python or swift (default: auto)",
+        help="Language to scan: auto (every supported file), python, swift, javascript, typescript, "
+        "or js (JavaScript and TypeScript) (default: auto)",
     )
     parser.add_argument(
         "--skip-view-builders",
@@ -1082,7 +1108,7 @@ def main():
         exclude_patterns=args.exclude,
         exclude_tests=args.exclude_tests,
         only_tests=args.only_tests,
-        languages=None if args.lang == "auto" else [args.lang],
+        languages={"auto": None, "js": ["javascript", "typescript"]}.get(args.lang, [args.lang]),
         skip_view_builders=args.skip_view_builders,
     )
 

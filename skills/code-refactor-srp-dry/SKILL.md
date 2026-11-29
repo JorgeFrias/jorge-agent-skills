@@ -5,7 +5,7 @@ description: Scan entire projects or target modules to identify, rank, decompose
 
 # SRP & DRY Refactoring Skill (Single Responsibility & Don't Repeat Yourself)
 
-This skill guides the agent in systematically diagnosing, decomposing, and consolidating monolithic, multi-responsibility, or duplicated Python code into clean, modular, and maintainable functions.
+This skill guides the agent in systematically diagnosing, decomposing, and consolidating monolithic, multi-responsibility, or duplicated Python, Swift, JavaScript or TypeScript code into clean, modular, and maintainable functions.
 
 The core objective is to achieve **high cohesion, loose coupling, minimal cyclomatic complexity, and zero code duplication** while guaranteeing **100% backward compatibility and test stability**.
 
@@ -55,11 +55,13 @@ graph TD
 
 ## Companion Scripts
 
-This skill bundles two utilities inside its own directory. Both handle **Python** (`ast`) and **Swift** (`.swift` files, parsed by the dependency-free [swift_analyzer.py](./scripts/swift_analyzer.py)):
+This skill bundles two utilities inside its own directory. Both handle **Python** (`ast`), **Swift** (`.swift` files, parsed by the dependency-free [swift_analyzer.py](./scripts/swift_analyzer.py)) and **JavaScript / TypeScript** (`.js .jsx .mjs .cjs .ts .tsx .mts .cts`, parsed by the dependency-free [js_analyzer.py](./scripts/js_analyzer.py)):
 - [scan_project.py](./scripts/scan_project.py) — project-wide SRP & DRY hotspot scanner
 - [measure_function_lengths.py](./scripts/measure_function_lengths.py) — per-file/per-directory line count profiler
 
 Swift notes: functions are `func`, `init`, `deinit`, `subscript` and computed properties; complexity counts `if`/`guard`/`for`/`while`, switch `case`s, `catch`, `&&`, `||`, `??` and the ternary. Use `--lang swift` to skip other languages, `--skip-view-builders` to leave SwiftUI bodies and other `some View` builders out of the SRP numbers (they're still checked for duplicates), and `--min-duplicate-lines 4` to catch short repeated SwiftUI blocks.
+
+JavaScript / TypeScript notes: functions are `function` declarations, class and object methods, and named arrow functions (`const f = () => ...`, class fields `handle = () => ...`). Anonymous callbacks (`arr.map(x => ...)`, `useEffect(() => ...)`) count toward the enclosing function. Complexity counts `if`/`for`/`while`, switch `case`s, `catch`, `&&`, `||`, `??` and the ternary. `*.d.ts`, `*.min.js`, `*.test.*`, `*.spec.*` and `__tests__/` are handled like Python test files and generated code. Use `--lang js` for both languages, or `--lang javascript` / `--lang typescript` for one.
 
 In the commands below, replace `<skill-dir>` with the directory containing this `SKILL.md` (for example, `~/.claude/skills/code-refactor-srp-dry` in Claude Code or `~/.gemini/config/skills/code-refactor-srp-dry` in Antigravity).
 
@@ -88,11 +90,14 @@ python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --format json
 
 # Swift / iOS app, lenient on SwiftUI bodies, catching short view duplicates
 python3 <skill-dir>/scripts/scan_project.py App/ --lang swift --exclude-tests --skip-view-builders --min-duplicate-lines 4
+
+# React / Node project, JavaScript and TypeScript only
+python3 <skill-dir>/scripts/scan_project.py src/ --lang js --exclude-tests
 ```
 
 ### 2. Metrics & Detection Capabilities
 
-The project scanner computes multi-dimensional health metrics across every Python and Swift file:
+The project scanner computes multi-dimensional health metrics across every Python, Swift, JavaScript and TypeScript file:
 
 | Metric | Target / Threshold | Why It Matters |
 |---|---|---|
@@ -248,7 +253,7 @@ Before declaring the refactoring complete, verify:
    - Identify the top priority hotspot files (highest Refactoring Priority Score) or duplicate clone clusters.
    - Choose a target file or module with high business impact and test coverage.
 2. **Baseline Assessment (Stage 1)**:
-   - Run the repository's test suite (`pytest` or the project's test runner) to confirm current green state.
+   - Run the repository's test suite (`pytest`, `npm test` or the project's test runner) to confirm current green state.
    - Run `python3 <skill-dir>/scripts/measure_function_lengths.py <target_file.py>`.
    - Audit function cyclomatic complexity and catalog distinct responsibilities.
 3. **Design Helpers & Schemas (Stage 2)**:
@@ -277,8 +282,9 @@ Before declaring the refactoring complete, verify:
 | Failure | Fix |
 |---|---|
 | `Path '<path>' does not exist` / `Path not found` | Check the path from the current directory, or pass an absolute path. |
-| The project isn't Python or Swift | Tell the user the scanners only read Python and Swift. Apply the stages by hand. |
+| The project isn't Python, Swift, JavaScript or TypeScript | Tell the user the scanners only read those languages. Apply the stages by hand. |
 | `measure_function_lengths.py` exits 1 | That only means some functions are over `--max-lines`. Read the list; it isn't an error. |
 | `Error parsing <file>` | The file has a syntax error or newer syntax than the running Python supports. Run it with the project's Python. |
+| A JS/TS function's line range runs past its real end, or a function is missing | An apostrophe in JSX text or an unusual regex hid a bracket. Read the function in the file and judge it by hand; don't refactor on that number alone. |
 | The project has no tests | Write characterization tests for the target function before extracting anything, or ask the user before refactoring untested code. |
 | Tests fail after an extraction | Revert that one extraction with `git restore <file>`, then redo it smaller. Never change a test to fit the refactor. |

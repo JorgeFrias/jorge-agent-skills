@@ -2,13 +2,15 @@
 """
 measure_function_lengths.py
 
-Utility to measure function, method, and class line counts in Python (`ast`) and Swift (swift_analyzer.py) files.
+Utility to measure function, method, and class line counts in Python (`ast`), Swift (swift_analyzer.py)
+and JavaScript / TypeScript (js_analyzer.py) files.
 Flags functions exceeding a configurable threshold (default: 25 lines) to assist in
 identifying Single Responsibility Principle (SRP) violations.
 
 Usage:
     python measure_function_lengths.py path/to/file.py [--max-lines 25]
     python measure_function_lengths.py path/to/File.swift [--max-lines 25]
+    python measure_function_lengths.py path/to/Component.tsx [--max-lines 25]
 """
 
 import ast
@@ -26,13 +28,15 @@ def _python_functions(content: str, file_path: Path) -> list:
     ]
 
 
-def _swift_functions(content: str) -> list:
+def _brace_functions(content: str, file_path: Path) -> list:
     script_dir = str(Path(__file__).resolve().parent)
     if script_dir not in sys.path:
         sys.path.insert(0, script_dir)
+    from js_analyzer import JsFileAnalyzer
     from swift_analyzer import SwiftFileAnalyzer
 
-    analyzer = SwiftFileAnalyzer(content).analyze()
+    analyzer_class = SwiftFileAnalyzer if file_path.suffix == ".swift" else JsFileAnalyzer
+    analyzer = analyzer_class(content).analyze()
     return [
         (f"{fn.parent}.{fn.name}" if fn.parent else fn.name, fn.start_line, fn.end_line, fn.line_count)
         for fn in analyzer.functions
@@ -42,8 +46,8 @@ def _swift_functions(content: str) -> list:
 def analyze_file(file_path: Path, max_lines: int = 25) -> int:
     try:
         content = file_path.read_text(encoding="utf-8")
-        if file_path.suffix == ".swift":
-            functions = _swift_functions(content)
+        if file_path.suffix in (".swift", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"):
+            functions = _brace_functions(content, file_path)
         else:
             functions = _python_functions(content, file_path)
     except Exception as e:
@@ -86,7 +90,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="Analyze function line counts for SRP compliance across files or directories."
     )
-    parser.add_argument("path", type=Path, help="Path to a Python or Swift file, or a directory to analyze")
+    parser.add_argument("path", type=Path, help="Path to a Python, Swift, JavaScript or TypeScript file, or a directory to analyze")
     parser.add_argument("--max-lines", type=int, default=25, help="Line count threshold (default: 25)")
     args = parser.parse_args()
 
