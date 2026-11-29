@@ -15,7 +15,7 @@ GOOD = ("---\nname: demo\ndescription: Does one job.\n---\n# Demo\n## Step 1: Ru
 
 
 def messages(text, folder="demo", severity=None):
-    return [m for s, m in lint(folder, text) if severity in (None, s)]
+    return [m for s, _, m in lint(folder, text) if severity in (None, s)]
 
 
 def has(text, fragment, **kw):
@@ -28,7 +28,7 @@ class TestRules(unittest.TestCase):
         self.assertEqual(lint("demo", GOOD.replace("\n", "\r\n")), [], "CRLF must lint like LF")
 
     def test_frontmatter_problems_are_high(self):
-        self.assertEqual(lint("demo", "# no meta"), [("high", "missing YAML frontmatter")])
+        self.assertEqual(lint("demo", "# no meta"), [("high", "frontmatter", "missing YAML frontmatter")])
         self.assertTrue(has(GOOD, "does not match", folder="other", severity="high"))
 
     def test_description_length(self):
@@ -41,6 +41,11 @@ class TestRules(unittest.TestCase):
 
     def test_client_only_frontmatter_is_low(self):
         self.assertTrue(has(GOOD.replace("name: demo", "name: demo\nmodel: haiku"), "client-only", severity="low"))
+
+    def test_load_time_command_syntax(self):
+        self.assertTrue(has(GOOD + "Example: `` !`cmd` ``\n", "runs as a shell command", severity="medium"))
+        self.assertTrue(has(GOOD + "!`git status`\n", "runs as a shell command"))
+        self.assertFalse(has(GOOD + "Done!`x` is fine and so is `!important`.\n", "runs as a shell command"))
 
     def test_numbered_steps(self):
         self.assertTrue(has(GOOD.replace("## Step 1: Run", "## Run"), "numbered steps", severity="medium"))
@@ -72,10 +77,10 @@ class TestRepoChecks(unittest.TestCase):
                 (d / "scripts" / "shared.py").write_text("x = 1\n")
             self.assertEqual(check_shared_copies(dirs), [])
             (dirs[1] / "scripts" / "shared.py").write_text("x = 2\n")
-            self.assertEqual(check_shared_copies(dirs), [("medium", "shared.py differs between copies in: a, b")])
+            self.assertEqual(check_shared_copies(dirs), [("medium", "shared-copies", "shared.py differs between copies in: a, b")])
             self.assertEqual(len(check_script_tests(dirs)), 2)
             (dirs[0] / "scripts" / "test_shared.py").write_text("")
-            self.assertEqual(check_script_tests(dirs), [("medium", "b: scripts/ has no test_*.py")])
+            self.assertEqual(check_script_tests(dirs), [("medium", "script-tests", "b: scripts/ has no test_*.py")])
 
 
 class TestCli(unittest.TestCase):
@@ -107,7 +112,20 @@ class TestCli(unittest.TestCase):
             Path(tmp, "demo/SKILL.md").write_text(GOOD.replace("## Step 1: Run", "## Run"))
             code, out, _ = self.run_cli(tmp)
             self.assertEqual(code, 1)
-            self.assertIn("medium: no numbered steps", out)
+            self.assertIn("medium [steps]: no numbered steps", out)
+
+    def test_skip_drops_opted_out_rules(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "demo").mkdir()
+            Path(tmp, "demo/SKILL.md").write_text(GOOD.replace("name: demo", "name: demo\nmodel: haiku")
+                                                   .replace("## Step 1: Run", "## Run"))
+            code, out, _ = self.run_cli(tmp, "--format", "json")
+            self.assertEqual(sorted(f["rule"] for f in json.loads(out)["findings"]), ["client-only", "steps"])
+            code, out, _ = self.run_cli(tmp, "--format", "json", "--skip", "client-only,steps")
+            self.assertEqual((code, json.loads(out)["findings"]), (0, []))
+            code, _, err = self.run_cli(tmp, "--skip", "agent-agnostic")
+            self.assertEqual(code, 2)
+            self.assertIn("unknown rule(s) in --skip: agent-agnostic", err)
 
     def test_empty_or_missing_path(self):
         with tempfile.TemporaryDirectory() as tmp:

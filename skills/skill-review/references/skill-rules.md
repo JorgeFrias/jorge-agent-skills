@@ -4,6 +4,8 @@ Rules for writing and reviewing Agent Skills (a folder with a `SKILL.md`). Most 
 
 A repository's own conventions (its `AGENTS.md`, `CLAUDE.md` or contributing guide) win over these rules. When they conflict, follow the repository and note the conflict.
 
+Not every rule fits every repo. A repo whose skills only target Claude Code can drop the agent-agnostic rules and use Claude Code features (`model:`, `context: fork`, `` !`cmd` ``). Record such choices in one line of the repo's `AGENTS.md` or `CLAUDE.md`, for example "Skills here target Claude Code only; skill-review skips: Agent-agnostic". In CI, the linter takes the matching `--skip` ids.
+
 ## 1. Before you write
 
 - **Check that it doesn't exist already.** Extend an existing skill instead of adding a near-duplicate. Two skills that match the same request make the agent guess.
