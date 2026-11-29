@@ -13,7 +13,7 @@ This skill guides the agent in executing high-caliber, senior-level code reviews
 
 1. **Systems Thinking over Line-by-Line Reading**: Never review diff hunks in isolation. Understand the surrounding module, caller hierarchy, database models, and downstream effects.
 2. **Pragmatic Rigor**: Distinguish critical architectural and security blockers from minor stylistic nitpicks.
-3. **Constructive & Actionable**: Every identified issue must explain **why** it is a problem and provide a concrete, copy-paste ready solution or diff.
+3. **Constructive & Actionable**: Every identified issue must explain **why** it is a problem and provide a concrete fix: a copy-paste ready snippet or diff for `critical`, `high` and `medium`; one line is enough for `low`.
 4. **Balanced Perspective**: Recognize and commend elegant abstractions, robust test cases, and solid patterns alongside areas for improvement.
 
 ---
@@ -89,7 +89,7 @@ This skill guides the agent in executing high-caliber, senior-level code reviews
                            ▼
 ┌────────────────────────────────────────────────────────┐
 │ STEP 4: Automated Sanity Verification                  │
-│ - Run test suite & linters (if applicable/requested)   │
+│ - Run the repo's checks unless told not to             │
 └──────────────────────────┬─────────────────────────────┘
                            │
                            ▼
@@ -118,13 +118,14 @@ Never assume the base is `main`. Run the commands from the folder being reviewed
    git diff --stat $MB..<target>
    git diff $MB..<target>
    ```
+   If `$MB` isn't the base you picked (a named commit that isn't an ancestor of the target), say so in the report.
 4. **If the target is the current checkout** (`git rev-parse <target>` equals `git rev-parse HEAD`), also review uncommitted work:
    ```bash
    git status --short && git diff && git diff --cached
    ```
 
 ### Step 2: Contextual Code Inspection
-- For every modified or newly created file, read the entire file or relevant sections in full context.
+- For every modified or newly created file, read it in full context. In a large file with a small change, read the changed region and everything it touches, not the whole file.
 - Check callers, imports, schemas, database models, and route definitions to verify end-to-end correctness.
 
 ### Step 3: Deep Pillar Analysis & Severity Classification
@@ -139,8 +140,10 @@ Classify every issue using standard severity levels:
 
 This is the repo-wide scale (see `AGENTS.md` at the repo root). Praise isn't a severity: put it in the "Strengths" section of the report.
 
-### Step 4: Verification (Optional / Targeted)
-When relevant, run the repository's test suite or linters to verify there are no regressions (e.g., `pytest`, `npm test`, `npm run lint`, or the project's configured check commands).
+**The verdict follows from the findings:** any `critical` or `high` → ❌ changes requested; only `medium` or `low` → ⚠️ approved with suggestions; none → ✅ approved.
+
+### Step 4: Run the Repository's Checks
+Run the repository's configured checks (e.g., `pytest`, `npm test`, `npm run lint`, its CI commands) unless the user says not to, or they would change files or anything outside the repo. List every check as run (with its result) or skipped (with why) in the report.
 
 ### Step 5: Generate the Senior Code Review Report
 Deliver a structured review using the standard template below.
@@ -154,7 +157,7 @@ Deliver a structured review using the standard template below.
 
 ## 1. Executive Summary & Verdict
 
-- **Overall Verdict**: [ ✅ APPROVED | ⚠️ APPROVED WITH SUGGESTIONS | ❌ CHANGES REQUESTED ]. It follows from the findings: any `critical` or `high` → changes requested; only `medium` or `low` → approved with suggestions; none → approved.
+- **Overall Verdict**: [ ✅ APPROVED | ⚠️ APPROVED WITH SUGGESTIONS | ❌ CHANGES REQUESTED ], with the reason in a few words (e.g. "1 high finding").
 - **Findings**: `N critical, N high, N medium, N low`
 - **Summary**: 2-3 sentence high-level assessment of the changes, architectural impact, and overall quality.
 
@@ -216,19 +219,14 @@ Within each pillar, list findings most severe first. Write "No findings." under 
 
 ---
 
-## 5. Actionable Checklist for Merge Readiness
+## 5. Tests to Add
 
-- [ ] **Must fix (`critical`, `high`)**:
-  - [ ] Fix issue 1...
-- [ ] **Recommended (`medium`, `low`)**:
-  - [ ] Address suggestion 1...
-- [ ] **Tests to Add / Run**:
-  - [ ] Add unit test for edge case X...
+- [ ] Add unit test for edge case X... (the findings in section 3 are the fix checklist; don't repeat them here)
 
 ---
 
 ## 6. Next Step & Limits
-- **Next step**: the decision left to the user. Offer actions (apply a fix, file tickets); don't take them.
+- **Next step**: the decision left to the user. Offer actions (apply the fixes, add the tests); don't take them.
 - **Limits**: what wasn't checked or verified, in one line.
 ```
 

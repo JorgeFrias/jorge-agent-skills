@@ -19,7 +19,11 @@ LIST_ITEM = {n: re.compile(rf"^\s*{n}\.\s", re.M) for n in (1, 2)}
 BLOCK_SCALAR = re.compile(r"^description:\s*[>|][-+]?\s*\n((?:[ \t]+.*(?:\n|$))+)", re.M)
 
 
+FENCE = re.compile(r"^```.*?^```", re.S | re.M)
+
+
 def has_steps(body: str) -> bool:
+    body = FENCE.sub("", body)  # a "1." inside a code example is not a step
     return bool(STEP_HEADING.search(body)) or all(p.search(body) for p in LIST_ITEM.values())
 
 
@@ -50,7 +54,7 @@ def lint(folder: str, text: str):
     if lines > MAX_BODY_LINES:
         errors.append(f"body is {lines} lines (max {MAX_BODY_LINES}); move detail to reference files")
     if not has_steps(body):
-        errors.append("no numbered steps ('## Step 1' headings or a '1.' list)")
+        errors.append("no numbered steps ('## Step 1' headings, or a list with '1.' and '2.')")
 
     rec = RECOVERY_HEADING.search(body)
     if not rec:
@@ -78,6 +82,13 @@ def check_shared_copies(skills_dir: Path):
     return errors
 
 
+def check_script_tests(skills_dir: Path):
+    """Errors for skills whose scripts/ folder has Python but no test_*.py."""
+    return [f"{d.parent.name}: scripts/ has no test_*.py"
+            for d in sorted(skills_dir.glob("*/scripts"))
+            if any(d.glob("*.py")) and not any(d.glob("test_*.py"))]
+
+
 def main(skills_dir: Path) -> int:
     files = sorted(skills_dir.glob("*/SKILL.md"))
     if not files:
@@ -94,7 +105,7 @@ def main(skills_dir: Path) -> int:
             print(f"      warn:  {w}")
         failed += bool(errors)
     print(f"\n{len(files) - failed}/{len(files)} skills pass")
-    drift = check_shared_copies(skills_dir)
+    drift = check_shared_copies(skills_dir) + check_script_tests(skills_dir)
     for e in drift:
         print(f"error: {e}")
     return 1 if failed or drift else 0
@@ -117,6 +128,8 @@ def self_test():
     assert lint("demo", good.replace("\n", "\r\n")) == ([], []), "CRLF file must lint like LF"
     one_item = good.replace("## Step 1: Run", "## Run\n1. only item")
     assert any("numbered steps" in e for e in lint("demo", one_item)[0])
+    fenced = good.replace("## Step 1: Run", "## Run\n```\n1. a\n```\n  2. b")
+    assert any("numbered steps" in e for e in lint("demo", fenced)[0]), "a '1.' in a code fence is not a step"
     two_items = good.replace("## Step 1: Run", "## Run\n1. first\n2. second")
     assert not any("numbered steps" in e for e in lint("demo", two_items)[0])
     folded = good.replace("description: Does one job.", "description: >\n  Does one\n  job well.")
@@ -135,6 +148,9 @@ def self_test():
         assert check_shared_copies(root) == []
         (root / "b" / "scripts" / "shared.py").write_text("x = 2\n")
         assert check_shared_copies(root) == ["shared.py differs between copies in: a, b"]
+        assert check_script_tests(root) == ["a: scripts/ has no test_*.py", "b: scripts/ has no test_*.py"]
+        (root / "a" / "scripts" / "test_shared.py").write_text("")
+        assert check_script_tests(root) == ["b: scripts/ has no test_*.py"]
     print("self-test passed")
 
 

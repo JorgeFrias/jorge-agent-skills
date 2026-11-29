@@ -18,10 +18,10 @@ def finding(fp, severity="high", **extra):
     return f
 
 
-def run_main(findings):
+def run_main(findings=None, raw=None):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp, "findings.json")
-        path.write_text(json.dumps({"findings": findings}))
+        path.write_text(raw if raw is not None else json.dumps({"findings": findings}))
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             code = render_tickets.main([str(path), "--min-severity", "medium"])
@@ -60,6 +60,24 @@ class TestContract(unittest.TestCase):
         self.assertEqual(out, "")
         self.assertIn("finding 0: missing fix", err)
         self.assertIn("finding 1: severity 'urgent'", err)
+
+    def test_wrong_shapes_are_reported_not_crashed(self):
+        for raw in ('[{"a": 1}]', '{"findings": null}', '{}'):
+            code, out, err = run_main(raw=raw)
+            self.assertEqual((code, out), (1, ""), raw)
+            self.assertIn('top level must be {"findings": [...]}', err)
+        code, _, err = run_main(["x", finding(["not", "a", "string"])])
+        self.assertEqual(code, 1)
+        self.assertIn("finding 0: not an object", err)
+        self.assertIn("finding 1: fingerprint must be a string", err)
+
+    def test_duplicate_fingerprint_and_both_errors_on_one_finding(self):
+        broken = finding("fp1", severity="urgent")
+        del broken["fix"]
+        code, _, err = run_main([finding("fp1"), broken])
+        self.assertEqual(code, 1)
+        for text in ("finding 1: missing fix", "finding 1: severity 'urgent'", "finding 1: duplicate fingerprint 'fp1'"):
+            self.assertIn(text, err)
 
 
 if __name__ == "__main__":

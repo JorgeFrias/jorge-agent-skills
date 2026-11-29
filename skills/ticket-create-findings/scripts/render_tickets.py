@@ -17,15 +17,27 @@ SEVERITIES = ["critical", "high", "medium", "low"]
 REQUIRED = ["fingerprint", "severity", "title", "location", "description", "fix", "tool", "rule_id"]
 
 
-def problems(findings):
+def problems(data):
     """Contract violations, one line each; findings.json can come from any skill."""
-    out = []
-    for i, f in enumerate(findings):
+    if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
+        return ['top level must be {"findings": [...]}']
+    out, seen = [], set()
+    for i, f in enumerate(data["findings"]):
+        if not isinstance(f, dict):
+            out.append(f"finding {i}: not an object")
+            continue
         missing = [k for k in REQUIRED if not f.get(k)]
         if missing:
             out.append(f"finding {i}: missing {', '.join(missing)}")
-        elif f["severity"] not in SEVERITIES:
+        if f.get("severity") and f["severity"] not in SEVERITIES:
             out.append(f"finding {i}: severity {f['severity']!r} is not one of {', '.join(SEVERITIES)}")
+        fp = f.get("fingerprint")
+        if fp and not isinstance(fp, str):
+            out.append(f"finding {i}: fingerprint must be a string")
+        elif fp in seen:  # duplicates would file two tickets for one finding
+            out.append(f"finding {i}: duplicate fingerprint {fp!r}")
+        elif fp:
+            seen.add(fp)
     return out
 
 
@@ -63,12 +75,11 @@ def main(argv=None):
     args = ap.parse_args(argv)
     with open(args.findings) as fh:
         data = json.load(fh)
-    findings = data.get("findings", [])
-    bad = problems(findings)
+    bad = problems(data)
     if bad:
         print("findings.json does not match the contract:\n" + "\n".join(bad), file=sys.stderr)
         return 1
-    print(json.dumps(render(findings, args.min_severity), indent=2))
+    print(json.dumps(render(data["findings"], args.min_severity), indent=2))
     return 0
 
 

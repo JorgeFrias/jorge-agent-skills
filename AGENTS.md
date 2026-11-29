@@ -23,7 +23,7 @@ Rules for adding or changing a skill. Most come from Uber's write-up on running 
 ## 4. Code over the model
 
 - **Steps that never vary go in a script** under `scripts/`, not in instructions for the model to follow. Code is cheaper, faster and testable.
-- **Every script has a `test_*.py`** (stdlib `unittest`, run from its own folder). CI runs them.
+- **Every script has a `test_*.py`** (stdlib `unittest`, run from its own folder) **(lint)**. CI runs them.
 - **Skills stand alone once installed**, so a shared helper is copied into each skill that uses it. The copies must stay byte-identical **(lint)**: change all of them together.
 
 ## 5. Cheaper models for mechanical work
