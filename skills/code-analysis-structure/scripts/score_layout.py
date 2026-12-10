@@ -52,6 +52,10 @@ from typing import Dict, List, Optional, Set, Tuple
 from collect_evidence import KIND_DIRS, build_evidence, parse_languages
 
 
+# README, SKILL and index docs belong to the folder they sit in: never suggest moving them.
+PINNED_DOCS = {"readme", "skill", "index", "agents", "claude"}
+
+
 # ----------------------------------------------------------------------
 # Move map
 # ----------------------------------------------------------------------
@@ -270,9 +274,10 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
         if info["flat_files"] > threshold:
             flags.append({"flag": "FLAT_TOO_BIG", "target": name,
                           "detail": f"{info['flat_files']} files flat in {info['dir']}/; split by role"})
-        if info["subfolders"] and info["files"] <= threshold:
+        role_folders = [d for d in info["subfolders"] if d.lower() in KIND_DIRS]  # sub-features are fine
+        if role_folders and info["files"] <= threshold:
             flags.append({"flag": "PREMATURE_SUBFOLDERS", "target": name,
-                          "detail": f"{info['files']} files but subfolders {', '.join(info['subfolders'])}; keep flat"})
+                          "detail": f"{info['files']} files but role subfolders {', '.join(role_folders)}; keep flat"})
     for path, users in sorted(foreign_users.items()):
         owner = feat[path]
         is_entry = bool(files[path]["entry_points"])
@@ -330,7 +335,10 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
         tests.append({"test": p, "feature": target, "suggested": suggestion})
 
     docs = []
+    taken = set(new.values()) | {d["path"] for d in ev["docs"]}  # never suggest a path that is already in use
     for d in ev["docs"]:
+        if PurePosixPath(d["path"]).stem.lower() in PINNED_DOCS:
+            continue
         by_feature = Counter()
         for src, n in d["mentions"].items():
             if src in feat and feat[src]:
@@ -340,9 +348,12 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
             continue
         top, n = by_feature.most_common(1)[0]
         home = per_feature[top]["dir"] if top in per_feature else top[7:]
+        suggested = f"{home}/{PurePosixPath(d['path']).name}"
         if n / total >= 0.6 and not layout.new_path(d["path"]).startswith(home + "/"):  # a folder move may carry it
-            docs.append({"doc": d["path"], "feature": top, "share": round(n / total, 2),
-                         "suggested": f"{home}/{PurePosixPath(d['path']).name}"})
+            if suggested in taken or (Path(ev["root"]) / suggested).exists():
+                continue
+            taken.add(suggested)
+            docs.append({"doc": d["path"], "feature": top, "share": round(n / total, 2), "suggested": suggested})
         elif n / total < 0.6:
             docs.append({"doc": d["path"], "feature": None, "share": round(n / total, 2),
                          "suggested": None, "spread": dict(by_feature.most_common(4))})

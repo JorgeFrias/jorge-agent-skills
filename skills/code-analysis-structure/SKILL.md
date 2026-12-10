@@ -61,7 +61,7 @@ What it reports:
 | **Entry points** | `@main`/`App`, view controllers, `*Screen`/`*Coordinator`/`*Flow` types; FastAPI/Flask/Click routes, `__main__`; Spring controllers, `main()`, Android activities. | Natural roots of features. |
 | **Kind folders** | `Views/`, `Services/`, `Models/`, `Networking/`, `Utils/`... and the feature words found inside each. | What has to be split up. |
 | **Folder locality** | For each folder: references that stay inside it versus references going out. | Low locality means the folder isn't a real unit. |
-| **Docs** | For each markdown file: which source files its text names. | Where each doc belongs. |
+| **Docs** | For each markdown file: which source files its text names. A file counts by its name with extension (`report.py`) or a code-like name (`CartView`, `collect_evidence`); a name that is also a plain word (`report`) counts only as code (`` `report` ``, `report(`). | Where each doc belongs. |
 | **Header audit** | Public types without a comment right above them (attributes skipped); Python classes without a docstring. | Where the code doesn't explain itself yet. |
 | **Ambiguous names** | A type declared in several files that can't be resolved by folder. | These edges are dropped, never guessed. Check them by hand. |
 
@@ -127,12 +127,12 @@ python3 <skill-dir>/scripts/score_layout.py <root> --map move_map.json --thresho
 | `[SINGLE_CONSUMER]` | A shared module used by one feature or none. | Move it into that feature, or check whether it is dead code. |
 | `[HEAVY_COUPLING]` | Feature cohesion under 50%. | Merge the two features, or extract the shared piece between them. |
 | `[FLAT_TOO_BIG]` | More than `--threshold` files flat in a feature. | Split by role: `Views/`, `Services/`, `API/`, `Models/` (only the ones needed). |
-| `[PREMATURE_SUBFOLDERS]` | Role subfolders in a feature with `--threshold` files or fewer. | Flatten it. |
+| `[PREMATURE_SUBFOLDERS]` | Role subfolders (`Views/`, `Services/`, `Models/`...) in a feature with `--threshold` files or fewer. Sub-feature folders don't count. | Flatten it. |
 | `[KIND_BUCKET_REMAINS]` | A `Views/`-style folder still outside every feature and shared root. | Finish distributing it. |
 | `[UNASSIGNED]` | Production files outside every feature and shared root. | Assign them, or confirm they are app-level wiring. |
 | Problems | Two files moved to the same path, or a source that doesn't exist. | Fix the map. The script exits 1 on collisions. |
 
-The score also suggests a path for every test (following the language norm) and for every doc whose mentions are at least 60% about one feature. Docs that spread across features are cross-cutting and stay at a higher level. Add the suggestions you accept to the move map.
+The score also suggests a path for every test (following the language norm) and for every doc whose mentions are at least 60% about one feature. Docs that spread across features are cross-cutting and stay at a higher level. `README`, `SKILL`, `index`, `AGENTS` and `CLAUDE` docs are never moved, and no doc is suggested onto a path that already exists. Add the suggestions you accept to the move map.
 
 **Iterate.** Adjust the map and re-score until locality has risen clearly, places per feature is near 1, and every flag is either fixed or consciously accepted with a reason.
 
@@ -184,6 +184,7 @@ python3 <skill-dir>/scripts/apply_moves.py <root> --map architecture-move-map.js
 | Evidence is thin or conflicting | Ask the user for the product's main areas (Stage 1, rule 7) instead of guessing. |
 | `apply_moves.py` refuses to execute (classic Xcode groups) | Give the user its list of moves to make in Xcode's navigator, or suggest Convert to Folder. Never edit `project.pbxproj`. |
 | The build or tests fail after a phase | Stop. Fix the imports or paths that phase broke, or revert it with `git restore --staged --worktree .`, before starting the next phase. |
+| A doc is suggested for a feature it only names in passing | Mentions are counted from text. Read the doc; leave it where it is if it is about the whole project, and drop the suggestion from the move map. |
 | The after-score didn't improve | Revisit the move map's shared modules and flagged files before writing the proposal. |
 
 ---

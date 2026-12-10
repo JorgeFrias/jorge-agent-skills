@@ -157,6 +157,28 @@ class TestScore(unittest.TestCase):
         result = score(ev, Layout.from_dict(FEATURE_MAP))
         self.assertNotIn("App/Networking/README.md", [d["doc"] for d in result["docs"]])
 
+    def test_readme_skill_and_index_docs_are_never_moved(self):
+        # SKILL.md and README.md belong to their folder even when they mention one feature's files.
+        for name in ("README.md", "SKILL.md", "index.md"):
+            write(self.root, {f"docs/{name}": "CheckoutService and CheckoutViewModel and CheckoutView.\n"})
+        ev = build_evidence(self.root, use_git=False)
+        result = score(ev, Layout.from_dict(FEATURE_MAP))
+        self.assertEqual([d["doc"] for d in result["docs"]], ["docs/checkout.md"])
+
+    def test_doc_is_never_suggested_onto_an_existing_path(self):
+        # Two docs with the same name, or a file already at the target, must not be overwritten.
+        write(self.root, {"App/Features/Checkout/checkout.md": "notes\n"})
+        ev = build_evidence(self.root, use_git=False)
+        result = score(ev, Layout.from_dict(FEATURE_MAP))
+        self.assertNotIn("App/Features/Checkout/checkout.md", [d["suggested"] for d in result["docs"]])
+
+    def test_sub_feature_folders_are_not_premature(self):
+        # Only role folders (Views/, Services/) are premature in a small feature; a sub-feature folder is not.
+        data = json.loads(json.dumps(FEATURE_MAP))
+        data["moves"]["App/Views/CheckoutView.swift"] = "App/Features/Checkout/Payment/CheckoutView.swift"
+        result = score(self.ev, Layout.from_dict(data), threshold=8)
+        self.assertEqual(flags(result, "PREMATURE_SUBFOLDERS"), [])
+
 
 class TestApplyMoves(unittest.TestCase):
     def setUp(self):
