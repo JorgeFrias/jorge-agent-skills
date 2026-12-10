@@ -65,7 +65,7 @@ function New-FileLink($Dest, $Source, [ref]$Copied) {
 function Remove-DanglingLinks($Dir, $RepoDir) {
     Get-ChildItem -LiteralPath $Dir -Force | Where-Object {
         (Test-IsLink $_) -and -not (Test-Path -LiteralPath $_.FullName) -and
-        "$(Get-LinkTarget $_)".StartsWith("$RepoDir$([IO.Path]::DirectorySeparatorChar)"
+        "$(Get-LinkTarget $_)".StartsWith("$RepoDir$([IO.Path]::DirectorySeparatorChar)")
     } | ForEach-Object { Remove-Link $_ }
 }
 
