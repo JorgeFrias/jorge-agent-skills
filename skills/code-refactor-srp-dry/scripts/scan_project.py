@@ -670,9 +670,11 @@ class ProjectScanner:
 
             # Fold byte-identical files into one entry, so N copies of a helper don't count N times.
             try:
-                digest = hashlib.sha256(fpath.read_bytes()).hexdigest()
+                data = fpath.read_bytes()
             except OSError:
-                digest = None  # the analyzer reports the read error
+                data = b""  # the analyzer reports the read error
+            # empty or whitespace-only files (empty `__init__.py`) aren't copies of anything
+            digest = hashlib.sha256(data).hexdigest() if data.strip() else None
             if digest in first_by_digest:
                 self.identical_files.setdefault(first_by_digest[digest], []).append(rel_path)
                 continue

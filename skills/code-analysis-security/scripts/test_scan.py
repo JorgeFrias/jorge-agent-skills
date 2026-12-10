@@ -33,6 +33,15 @@ class TestSemgrep(unittest.TestCase):
         self.assertEqual(first["location"], "repo.py:1")
         self.assertIn("CWE-89: SQL Injection", first["references"])
 
+    def test_windows_path_gives_the_same_fingerprint(self):
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "app").mkdir()
+            Path(root, "app", "repo.py").write_text('cur.execute("SELECT %s" % uid)\n')
+            posix = scan.parse_semgrep({"results": [semgrep_result("app/repo.py", 1)]}, root)[0]
+            windows = scan.parse_semgrep({"results": [semgrep_result("app\\repo.py", 1)]}, root)[0]
+        self.assertEqual(windows["fingerprint"], posix["fingerprint"])
+        self.assertEqual(windows["location"], "app/repo.py:1")
+
     def test_secret_rules_redact_snippet(self):
         with tempfile.TemporaryDirectory() as root:
             Path(root, "cfg.py").write_text('PASSWORD = "hunter2-super-secret"\n')
@@ -109,6 +118,13 @@ class TestGitleaksAndMerge(unittest.TestCase):
                                     "Match": "AKIAREALKEY", "Secret": "AKIAREALKEY"}], "/r")
         self.assertNotIn("AKIAREALKEY", str(f))
         self.assertEqual(f["severity"], "high")
+
+    def test_windows_path_gives_the_same_fingerprint(self):
+        leak = {"RuleID": "aws-access-token", "StartLine": 3, "Match": "AKIAREALKEY"}
+        [posix] = scan.parse_gitleaks([dict(leak, File="config/a.env")], "/r")
+        [windows] = scan.parse_gitleaks([dict(leak, File="config\\a.env")], "/r")
+        self.assertEqual(windows["fingerprint"], posix["fingerprint"])
+        self.assertEqual(windows["location"], "config/a.env:3")
 
     def test_merge_keeps_extra_locations_and_sorts(self):
         a = scan.finding(fingerprint="vulnfp1", severity="low", category="code", location="a:1")

@@ -265,5 +265,15 @@ def step_two():
         self.assertIn("(+2 identical copies)", format_text_output(scanner, top_n=5))
         self.assertEqual(json.loads(format_json_output(scanner, top_n=5))["summary"]["identical_copies_folded"], 2)
 
+    def test_empty_files_are_not_folded(self):
+        # Every package has an empty `__init__.py`; listing them as copies would bury the real ones.
+        for folder in ("a", "b"):
+            (self.root / folder).mkdir()
+            (self.root / folder / "__init__.py").write_text("\n")
+        scanner = ProjectScanner(root_path=self.root, max_lines=25)
+        scanner.scan()
+        self.assertEqual(scanner.identical_files, {})
+        self.assertEqual(scanner.get_summary()["identical_copies_folded"], 0)
+
 if __name__ == "__main__":
     unittest.main()

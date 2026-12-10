@@ -43,6 +43,11 @@ def fingerprint(*parts):
     return "vulnfp" + hashlib.sha256("|".join(parts).encode()).hexdigest()[:16]
 
 
+def posix(path):
+    """Forward slashes on every OS, so fingerprints and locations match across machines."""
+    return str(path).replace("\\", "/")
+
+
 def norm_severity(value):
     """Map scanner severities (ERROR/WARNING, CRITICAL/HIGH/MODERATE, CVSS numbers) to critical|high|medium|low."""
     if value is None or value == "":
@@ -91,7 +96,7 @@ def finding(**kw):
 def parse_semgrep(data, root):
     out = []
     for r in data.get("results", []):
-        path, start, end = r["path"], r["start"]["line"], r["end"]["line"]
+        path, start, end = posix(r["path"]), r["start"]["line"], r["end"]["line"]
         extra = r.get("extra", {})
         meta = extra.get("metadata", {})
         rule = r["check_id"]
@@ -124,8 +129,7 @@ def _smallest_fix_above(vuln, pkg_name, installed):
 def parse_osv(data, root):
     out = []
     for res in data.get("results", []):
-        # forward slashes on every OS, so the fingerprint and location match across machines
-        source = os.path.relpath(res.get("source", {}).get("path", ""), root).replace("\\", "/")
+        source = posix(os.path.relpath(res.get("source", {}).get("path", ""), root))
         for p in res.get("packages", []):
             pkg = p["package"]
             name, ver, eco = pkg.get("name", "?"), pkg.get("version", "?"), pkg.get("ecosystem", "?")
@@ -159,10 +163,10 @@ def parse_osv(data, root):
 
 def parse_gitleaks(data, root):
     return [finding(
-        fingerprint=fingerprint("gitleaks", f["RuleID"], f["File"], hashlib.sha256(f.get("Match", "").encode()).hexdigest()),
+        fingerprint=fingerprint("gitleaks", f["RuleID"], posix(f["File"]), hashlib.sha256(f.get("Match", "").encode()).hexdigest()),
         severity="high", category="secret", tool="gitleaks", rule_id=f["RuleID"],
-        title=f"Hardcoded secret ({f['RuleID']}) in {f['File']}",
-        location=f"{f['File']}:{f.get('StartLine', 0)}",
+        title=f"Hardcoded secret ({f['RuleID']}) in {posix(f['File'])}",
+        location=f"{posix(f['File'])}:{f.get('StartLine', 0)}",
         description=f"{f.get('Description', 'Secret')} committed to the repository. The value is not shown here.",
         fix="Revoke and rotate the secret first, then move it to a secret store or environment variable, "
             "and purge it from git history if the repository is shared.",
@@ -172,7 +176,7 @@ def parse_gitleaks(data, root):
 def parse_trivy_config(data, root):
     out = []
     for res in data.get("Results", []) or []:
-        target = res.get("Target", "")
+        target = posix(res.get("Target", ""))
         for m in res.get("Misconfigurations", []) or []:
             if m.get("Status") == "PASS":
                 continue
