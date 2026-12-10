@@ -1,0 +1,70 @@
+{
+  "generated_at": "2026-12-10T00:00:00+00:00",
+  "root": "/repo",
+  "tools": {
+    "semgrep": "ok",
+    "gitleaks": "skipped: not installed (brew install gitleaks)"
+  },
+  "findings": [
+    {
+      "fingerprint": "vulnfp0",
+      "severity": "low",
+      "category": "code",
+      "tool": "semgrep",
+      "rule_id": "r",
+      "title": "t0",
+      "location": "x.py:1",
+      "snippet": "",
+      "description": "d",
+      "fix": "f",
+      "references": [],
+      "other_locations": [],
+      "triage": "pending"
+    },
+    {
+      "fingerprint": "vulnfp1",
+      "severity": "high",
+      "category": "code",
+      "tool": "semgrep",
+      "rule_id": "r",
+      "title": "t1",
+      "location": "x.py:1",
+      "snippet": "",
+      "description": "d",
+      "fix": "f",
+      "references": [],
+      "other_locations": [],
+      "triage": "pending"
+    },
+    {
+      "fingerprint": "vulnfp2",
+      "severity": "critical",
+      "category": "code",
+      "tool": "semgrep",
+      "rule_id": "r",
+      "title": "t2",
+      "location": "x.py:1",
+      "snippet": "",
+      "description": "d",
+      "fix": "f",
+      "references": [],
+      "other_locations": [],
+      "triage": "pending"
+    },
+    {
+      "fingerprint": "vulnfp3",
+      "severity": "high",
+      "category": "code",
+      "tool": "semgrep",
+      "rule_id": "r",
+      "title": "t3",
+      "location": "x.py:1",
+      "snippet": "",
+      "description": "d",
+      "fix": "f",
+      "references": [],
+      "other_locations": [],
+      "triage": "false_positive"
+    }
+  ]
+}

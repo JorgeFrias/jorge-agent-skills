@@ -205,6 +205,30 @@ class TestApplyMoves(unittest.TestCase):
         self.assertEqual(code, 0, out)
         self.assertIn("synchronized folders", out)
 
+    def tree(self, root=None):
+        root = root or self.root
+        return sorted(p.relative_to(root).as_posix() for p in root.rglob("*") if ".git" not in p.parts)
+
+    def test_existing_destination_stops_execute_and_moves_nothing(self):
+        write(self.root, {"App/Features/Checkout/CheckoutService.swift": "// already here\n"})
+        before = self.tree()
+        code, out = self.run_tool("--feature", "Checkout", "--execute")
+        self.assertEqual(code, 1)
+        self.assertIn("Stopped: destination already exists:\n  App/Features/Checkout/CheckoutService.swift", out)
+        self.assertEqual(self.tree(), before)
+
+    def test_execute_outside_git_stops_and_moves_nothing(self):
+        with tempfile.TemporaryDirectory() as plain:
+            plain = Path(plain)
+            write(plain, SWIFT_APP)
+            before = self.tree(plain)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = apply_moves.main([str(plain), "--map", str(self.map), "--feature", "Checkout", "--execute"])
+            self.assertEqual(code, 1)
+            self.assertIn("Stopped: not a git repository", buf.getvalue())
+            self.assertEqual(self.tree(plain), before)
+
     def test_list_counts_moves_per_feature(self):
         code, out = self.run_tool("--list")
         self.assertIn("Checkout: 3 moves", out)

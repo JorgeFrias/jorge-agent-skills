@@ -86,5 +86,18 @@ class TestContract(unittest.TestCase):
             self.assertIn(text, err)
 
 
+class TestSecurityScanContract(unittest.TestCase):
+    """A findings.json in the shape code-analysis-security's scan.py writes (extra top-level keys and fields)."""
+
+    def test_scan_output_passes_contract_and_renders(self):
+        fixture = Path(__file__).resolve().parent / "fixtures" / "security_findings.json"
+        data = json.loads(fixture.read_text(encoding="utf-8"))
+        self.assertEqual(render_tickets.problems(data), [])
+        tickets = render_tickets.render(data["findings"], "high")
+        self.assertEqual([t["fingerprint"] for t in tickets], ["vulnfp2", "vulnfp1"])
+        self.assertTrue(tickets[0]["title"].startswith("[Security][Critical] "))
+        self.assertTrue(tickets[0]["body"].endswith("Fingerprint: vulnfp2"))
+
+
 if __name__ == "__main__":
     unittest.main()
