@@ -598,7 +598,7 @@ class ProjectScanner:
         self.parse_errors: List[Tuple[str, str]] = []
 
     def should_ignore_path(self, path: Path) -> bool:
-        rel_str = str(path.relative_to(self.root_path)) if path != self.root_path else "."
+        rel_str = path.relative_to(self.root_path).as_posix() if path != self.root_path else "."
         parts = set(path.parts)
 
         # Check default ignored directories
@@ -658,7 +658,7 @@ class ProjectScanner:
     def scan(self) -> None:
         for fpath in self.collect_source_files():
             try:
-                rel_path = str(fpath.relative_to(self.root_path))
+                rel_path = fpath.relative_to(self.root_path).as_posix()
             except ValueError:
                 rel_path = str(fpath)
             if rel_path == ".":
@@ -1126,4 +1126,6 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows pipes default to cp1252, which crashes on non-ASCII
+    sys.stderr.reconfigure(encoding="utf-8")
     main()

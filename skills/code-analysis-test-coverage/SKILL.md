@@ -88,6 +88,8 @@ Before writing or refactoring tests for an individual file, run the whole-codeba
 
 Execute [scan_test_coverage.py](./scripts/scan_test_coverage.py) from the target repository root:
 
+On Windows, run these commands with `python` (or `py -3`) instead of `python3`.
+
 ```bash
 # Full codebase scan (prioritizing top 10 test deficit hotspots)
 python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --top 10
@@ -95,8 +97,9 @@ python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --top 10
 # Scan with explicit test directory mapping
 python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --tests-dir <tests_dir> --top 15
 
-# Generate a clean Markdown audit report for PRs, issues, or artifacts
-python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format markdown > test_coverage_audit.md
+# Markdown audit report for PRs, issues, or artifacts: save the output as test_coverage_audit.md with your
+# file-writing tool, not a shell `>` (Windows PowerShell 5.1 re-encodes redirected output)
+python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format markdown
 
 # Programmatic JSON output for tool integration
 python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format json
@@ -297,6 +300,7 @@ Before declaring testing work complete, verify:
 
 | Failure | Fix |
 |---|---|
+| `python3` isn't found, or opens the Microsoft Store (Windows) | Run the same command with `python` or `py -3`. If neither works, ask the user to install Python 3. Never guess what the script would have output. |
 | The project isn't Python or Swift | Tell the user only Python and Swift are scanned. Apply the 4-tier schema by hand. |
 | Every function shows `[UNTESTED]` | The tests weren't found. Re-run with `--tests-dir <tests_dir>`, or for Swift run from the repo root so the sibling `MyAppTests/` is found. |
 | `Error reading --xcresult` | Check the bundle path exists and came from a test run with coverage on. Otherwise drop `--xcresult` and say executed coverage is missing. |

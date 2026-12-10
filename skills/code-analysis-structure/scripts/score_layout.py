@@ -495,4 +495,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows pipes default to cp1252, which crashes on non-ASCII
+    sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())

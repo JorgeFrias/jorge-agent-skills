@@ -303,5 +303,18 @@ class TestFormattingOutputs(unittest.TestCase):
         self.assertEqual(data[0]["file_path"], "api/sample.py")
 
 
+
+class TestWindowsPipeEncoding(unittest.TestCase):
+    def test_markdown_survives_a_cp1252_pipe(self):
+        """Windows pipes default to cp1252; the report's emoji must not crash the script."""
+        import os, subprocess, sys
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "mod.py").write_text("def f(x):\n    return x\n", encoding="utf-8")
+            env = dict(os.environ, PYTHONIOENCODING="cp1252")
+            proc = subprocess.run([sys.executable, str(Path(__file__).with_name("scan_test_coverage.py")), tmp,
+                                   "--format", "markdown"], capture_output=True, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        self.assertIn("🧪", proc.stdout.decode("utf-8"))
+
 if __name__ == "__main__":
     unittest.main()

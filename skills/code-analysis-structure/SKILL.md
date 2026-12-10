@@ -1,6 +1,6 @@
 ---
 name: code-analysis-structure
-description: Analyze a project's folder structure and propose a feature-folder architecture where everything one feature needs (views, services, API wrappers, models, tests, docs) sits together, so an agent working on a feature only reads one folder. Collects evidence with scripts (references, git co-change, file names, entry points) for Swift, Python and Java, scores the proposal before and after, writes ARCHITECTURE-PROPOSAL.md, and can move files one feature at a time on request.
+description: Analyze a project's folder structure and propose a feature-folder layout, where everything one feature needs (views, services, models, tests, docs) sits in one folder. Collects evidence with scripts (references, git co-change, names, entry points) for Swift, Python and Java, scores before and after, writes ARCHITECTURE-PROPOSAL.md, and can move files one feature at a time.
 ---
 
 # Project Structure Analyzer (Feature Folders)
@@ -41,9 +41,11 @@ In the commands below, replace `<skill-dir>` with the directory containing this 
 
 ## Stage 0: Collect Evidence
 
+On Windows, run these commands with `python` (or `py -3`) instead of `python3`.
+
 ```bash
 # Readable evidence plus the full JSON for scoring
-python3 <skill-dir>/scripts/collect_evidence.py <root> --output /tmp/structure-evidence.json
+python3 <skill-dir>/scripts/collect_evidence.py <root> --output .code-analysis-structure/evidence.json
 
 # One language, more rows per section, no git history
 python3 <skill-dir>/scripts/collect_evidence.py <root> --lang swift --top 40 --no-git
@@ -103,7 +105,7 @@ Write the proposal as a move map (JSON). Paths are relative to `<root>`. Files t
 Each direct child of a feature root is one feature. Each direct child of a shared root is one shared module, and files placed directly in the shared root form a module named after the root.
 
 ```bash
-python3 <skill-dir>/scripts/score_layout.py <root> --map move_map.json --evidence /tmp/structure-evidence.json
+python3 <skill-dir>/scripts/score_layout.py <root> --map move_map.json --evidence .code-analysis-structure/evidence.json
 python3 <skill-dir>/scripts/score_layout.py <root> --map move_map.json --format markdown   # for the proposal
 python3 <skill-dir>/scripts/score_layout.py <root> --map move_map.json --threshold 10      # flat-size limit
 ```
@@ -175,6 +177,7 @@ python3 <skill-dir>/scripts/apply_moves.py <root> --map architecture-move-map.js
 
 | Failure | Fix |
 |---|---|
+| `python3` isn't found, or opens the Microsoft Store (Windows) | Run the same command with `python` or `py -3`. If neither works, ask the user to install Python 3. Never guess what the script would have output. |
 | `collect_evidence.py` says `Unknown language(s)` | Pass only `swift`, `python` or `java` to `--lang`. For another language, tell the user it isn't supported and stop. |
 | `Not a directory: <root>` | Pass the project root, not a file. |
 | No git history, or a shallow clone | Re-run with `--no-git`, say that co-change evidence is missing, and lean on references and names. |

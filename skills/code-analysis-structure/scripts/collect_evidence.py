@@ -230,7 +230,7 @@ def git_cochange(root: Path, files: Set[str], max_commits: int, max_commit_files
         out = subprocess.run(
             ["git", "-C", str(root), "log", "--no-merges", "--relative", "--name-only", "--format=%x1e",
              "-n", str(max_commits), "--", "."],
-            capture_output=True, text=True, check=True, timeout=120,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=120,
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return result
@@ -544,6 +544,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ev = build_evidence(args.root, parse_languages(args.lang), not args.no_git, args.max_commits,
                         args.max_commit_files)
     if args.output:
+        if not args.output.parent.exists():
+            # a folder made only for this output ignores itself, so the repo's .gitignore stays untouched
+            args.output.parent.mkdir(parents=True)
+            (args.output.parent / ".gitignore").write_text("*\n", encoding="utf-8")
         args.output.write_text(json.dumps(ev, indent=2) + "\n", encoding="utf-8")
     if args.format == "json":
         print(json.dumps(ev, indent=2))
@@ -553,4 +557,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows pipes default to cp1252, which crashes on non-ASCII
+    sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())

@@ -327,5 +327,28 @@ class TestEvidence(unittest.TestCase):
                                                "App/Networking/APIClient.swift": 1})
 
 
+
+class TestOutputFolder(unittest.TestCase):
+    def run_main(self, root: Path, output: Path) -> None:
+        import sys
+        subprocess.run([sys.executable, str(Path(__file__).with_name("collect_evidence.py")), str(root),
+                        "--no-git", "--output", str(output), "--format", "json"], check=True, capture_output=True)
+
+    def test_new_output_folder_ignores_itself(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, {"app.py": "def main():\n    pass\n"})
+            out = root / ".code-analysis-structure" / "evidence.json"
+            self.run_main(root, out)
+            self.assertTrue(out.is_file())
+            self.assertEqual((out.parent / ".gitignore").read_text(encoding="utf-8"), "*\n")
+
+    def test_existing_folder_gets_no_gitignore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, {"app.py": "def main():\n    pass\n"})
+            self.run_main(root, root / "evidence.json")
+            self.assertFalse((root / ".gitignore").exists())
+
 if __name__ == "__main__":
     unittest.main()

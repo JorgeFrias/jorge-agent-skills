@@ -114,14 +114,16 @@ Never assume the base is `main`. Run the commands from the folder being reviewed
    4. `main`, then `master`, if they exist (`git rev-parse --verify -q <name>`).
 3. **Get the changes** from the merge base, so commits made on the base after the branch was cut don't show:
    ```bash
-   MB=$(git merge-base <base> <target>)
-   git diff --stat $MB..<target>
-   git diff $MB..<target>
+   git merge-base <base> <target>
+   git diff --stat <base>...<target>
+   git diff <base>...<target>
    ```
-   If `$MB` isn't the base you picked (a named commit that isn't an ancestor of the target), say so in the report.
+   The three dots diff from the merge base, in any shell. If the merge base isn't the base you picked (a named commit that isn't an ancestor of the target), say so in the report.
 4. **If the target is the current checkout** (`git rev-parse <target>` equals `git rev-parse HEAD`), also review uncommitted work:
    ```bash
-   git status --short && git diff && git diff --cached
+   git status --short
+   git diff
+   git diff --cached
    ```
 
 ### Step 2: Contextual Code Inspection

@@ -25,3 +25,35 @@ jobs:
             echo "== $d"
             (cd "$d" && python3 -m unittest discover -p 'test_*.py') || exit 1
           done
+
+  skills-windows:
+    # catches backslash paths and cp1252 I/O that only show up on Windows
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Lint skills
+        run: python skills/skill-review/scripts/lint_skills.py skills
+      - name: Script unit tests
+        run: |
+          foreach ($d in Get-ChildItem skills/*/scripts -Directory) {
+            if (-not (Get-ChildItem $d -Filter 'test_*.py')) { continue }
+            Write-Host "== $d"
+            Push-Location $d
+            python -m unittest discover -p 'test_*.py'
+            if ($LASTEXITCODE) { exit 1 }
+            Pop-Location
+          }
+      - name: install.ps1 runs and re-runs cleanly
+        run: |
+          ./install.ps1
+          ./install.ps1
+          foreach ($p in "$HOME/.claude/skills/code-review/SKILL.md", "$HOME/.claude/agents/commit-writer.md", "$HOME/.agents/skills/code-review/SKILL.md") {
+            if (-not (Test-Path $p)) { Write-Error "missing $p" }
+          }
+          Get-Content "$HOME/.gemini/config/skills.json"

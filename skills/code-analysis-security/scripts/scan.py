@@ -23,11 +23,11 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-TOOLS = {
-    "semgrep": "brew install semgrep",
-    "osv-scanner": "brew install osv-scanner",
-    "gitleaks": "brew install gitleaks",
-    "trivy": "brew install trivy",
+TOOLS = {  # install hint per tool: Scoop's main bucket on Windows, Homebrew elsewhere
+    "semgrep": "pip install semgrep" if os.name == "nt" else "brew install semgrep",
+    "osv-scanner": "scoop install osv-scanner" if os.name == "nt" else "brew install osv-scanner",
+    "gitleaks": "scoop install gitleaks" if os.name == "nt" else "brew install gitleaks",
+    "trivy": "scoop install trivy" if os.name == "nt" else "brew install trivy",
 }
 SEVERITIES = ["critical", "high", "medium", "low"]
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "vendor", "Pods", "build", "dist", "DerivedData",
@@ -68,7 +68,7 @@ def version_key(v):
 
 def read_snippet(root, path, start, end):
     try:
-        lines = (Path(root) / path).read_text(errors="replace").splitlines()
+        lines = (Path(root) / path).read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return ""
     return "\n".join(lines[max(start - 1, 0):max(end, start)])[:600]
@@ -245,8 +245,8 @@ def referenced_images(root):
     images = {}
     for p in walk(root):
         if is_docker_file(p.name):
-            rel = str(p.relative_to(root))
-            for ref in images_in(p.read_text(errors="replace"), p.suffix.lower() in (".yml", ".yaml")):
+            rel = p.relative_to(root).as_posix()
+            for ref in images_in(p.read_text(encoding="utf-8", errors="replace"), p.suffix.lower() in (".yml", ".yaml")):
                 images.setdefault(ref, []).append(rel)
     return images
 
@@ -254,7 +254,7 @@ def referenced_images(root):
 # ---------- running tools ----------
 
 def run_json(cmd, cwd, ok_codes=(0, 1)):
-    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=TIMEOUT)
+    proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT)
     if proc.returncode not in ok_codes:
         raise RuntimeError(f"exit {proc.returncode}: {proc.stderr.strip()[-400:]}")
     return json.loads(proc.stdout) if proc.stdout.strip() else {}
@@ -283,8 +283,8 @@ def run_all(root, scan_images):
             report = Path(tmp) / "gitleaks.json"
             subprocess.run(["gitleaks", "dir", ".", "--report-format", "json", "--report-path", str(report),
                             "--redact", "--no-banner", "--exit-code", "0"], cwd=root, capture_output=True,
-                           text=True, timeout=TIMEOUT, check=True)
-            return parse_gitleaks(json.loads(report.read_text() or "[]"), root)
+                           text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT, check=True)
+            return parse_gitleaks(json.loads(report.read_text(encoding="utf-8") or "[]"), root)
     step("gitleaks", gitleaks)
     step("trivy:config", lambda: parse_trivy_config(run_json(
         ["trivy", "config", "--format", "json", "--quiet", "--exit-code", "0", "."], root), root))
@@ -358,9 +358,9 @@ def main(argv=None):
               "tools": status, "findings": findings}
     out = Path(args.out) if args.out else Path(root) / ".security-scan"
     out.mkdir(parents=True, exist_ok=True)
-    (out / ".gitignore").write_text("*\n")  # keep scan output out of git without touching the repo's .gitignore
-    (out / "findings.json").write_text(json.dumps(result, indent=2))
-    (out / "report.md").write_text(report_md(result))
+    (out / ".gitignore").write_text("*\n", encoding="utf-8")  # keep scan output out of git without touching the repo's .gitignore
+    (out / "findings.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    (out / "report.md").write_text(report_md(result), encoding="utf-8")
 
     counts = ", ".join(f"{sum(1 for f in findings if f['severity'] == s)} {s}" for s in SEVERITIES)
     print(f"{len(findings)} findings ({counts}) -> {out}/findings.json")
@@ -371,4 +371,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows pipes default to cp1252, which crashes on non-ASCII
+    sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())

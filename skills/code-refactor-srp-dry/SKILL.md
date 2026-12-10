@@ -75,6 +75,8 @@ Before refactoring an individual file, run the whole-project scanner to uncover 
 
 Execute [scan_project.py](./scripts/scan_project.py) from the target repository root:
 
+On Windows, run these commands with `python` (or `py -3`) instead of `python3`.
+
 ```bash
 # Full codebase scan (prioritizing top 10 hotspot files and functions)
 python3 <skill-dir>/scripts/scan_project.py
@@ -82,8 +84,9 @@ python3 <skill-dir>/scripts/scan_project.py
 # Focused scan on a target directory excluding tests
 python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --exclude-tests --top 10
 
-# Generate a clean Markdown audit report for PRs or artifacts
-python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --exclude-tests --format markdown > refactoring_opportunities.md
+# Markdown audit report for PRs or artifacts: save the output as refactoring_opportunities.md with your
+# file-writing tool, not a shell `>` (Windows PowerShell 5.1 re-encodes redirected output)
+python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --exclude-tests --format markdown
 
 # Programmatic JSON output for tool integration
 python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --format json
@@ -281,6 +284,7 @@ Before declaring the refactoring complete, verify:
 
 | Failure | Fix |
 |---|---|
+| `python3` isn't found, or opens the Microsoft Store (Windows) | Run the same command with `python` or `py -3`. If neither works, ask the user to install Python 3. Never guess what the script would have output. |
 | `Path '<path>' does not exist` / `Path not found` | Check the path from the current directory, or pass an absolute path. |
 | The project isn't Python, Swift, JavaScript or TypeScript | Tell the user the scanners only read those languages. Apply the stages by hand. |
 | `measure_function_lengths.py` exits 1 | That only means some functions are over `--max-lines`. Read the list; it isn't an error. |

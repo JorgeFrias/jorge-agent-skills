@@ -42,7 +42,7 @@ def tracked_files(root: Path) -> Tuple[List[str], bool]:
     """All files under root (git-tracked when root is in a repository)."""
     try:
         out = subprocess.run(["git", "-C", str(root), "ls-files", "--", "."], capture_output=True, text=True,
-                             check=True).stdout
+                             encoding="utf-8", errors="replace", check=True).stdout
         return sorted(line for line in out.splitlines() if line), True
     except (OSError, subprocess.SubprocessError):
         files = []
@@ -194,4 +194,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows pipes default to cp1252, which crashes on non-ASCII
+    sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())
