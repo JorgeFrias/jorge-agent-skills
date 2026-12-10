@@ -326,6 +326,16 @@ class TestEvidence(unittest.TestCase):
             self.assertEqual(doc["mentions"], {"App/Services/CheckoutService.swift": 2,
                                                "App/Networking/APIClient.swift": 1})
 
+    def test_plain_word_file_names_count_only_with_extension_or_as_code(self):
+        # The word "scan" in prose used to count as a mention of scan.py.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, {"tool/scan.py": "def scan_all():\n    pass\n", "tool/render.py": "def render():\n    pass\n"})
+            write(root, {"docs/guide.md": "We scan and render things. Run scan.py, then `render` or render().\n"})
+            ev = build_evidence(root, use_git=False)
+            doc = next(d for d in ev["docs"] if d["path"] == "docs/guide.md")
+            self.assertEqual(doc["mentions"], {"tool/render.py": 2, "tool/scan.py": 1})
+
 
 
 class TestOutputFolder(unittest.TestCase):

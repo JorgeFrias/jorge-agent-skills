@@ -247,5 +247,23 @@ def step_two():
         self.assertIn("hotspot_files", parsed)
 
 
+    def test_identical_files_are_folded_into_one_entry(self):
+        # Intentional copies of a shared helper must count once in totals, hotspots and duplicates.
+        helper = (self.root / "long_file.py").read_text()
+        for folder in ("a", "b"):
+            (self.root / folder).mkdir()
+            (self.root / folder / "long_file.py").write_text(helper)
+        scanner = ProjectScanner(root_path=self.root, max_lines=25)
+        scanner.scan()
+        summary = scanner.get_summary()
+        self.assertEqual(summary["total_files"], 3)  # long_file.py, complex_file.py, tests/test_something.py
+        self.assertEqual(summary["identical_copies_folded"], 2)
+        self.assertEqual(summary["duplicate_blocks_count"], 0)
+        self.assertEqual(scanner.identical_files, {"long_file.py": ["a/long_file.py", "b/long_file.py"]})
+        report = scanner.file_reports["long_file.py"]
+        self.assertEqual(report.identical_copies, ["a/long_file.py", "b/long_file.py"])
+        self.assertIn("(+2 identical copies)", format_text_output(scanner, top_n=5))
+        self.assertEqual(json.loads(format_json_output(scanner, top_n=5))["summary"]["identical_copies_folded"], 2)
+
 if __name__ == "__main__":
     unittest.main()
