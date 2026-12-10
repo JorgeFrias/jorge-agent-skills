@@ -1,11 +1,11 @@
 ---
 name: code-analysis-security
-description: Scan a repository for security vulnerabilities in Python, Java, JS/React and Swift code, their dependencies, hardcoded secrets, and the Dockerfiles, compose files and container images deployed alongside it. Runs semgrep, osv-scanner, gitleaks and trivy, triages the results (drops false positives, explains real ones), writes .security-scan/findings.json and report.md, and can set up a recurring local scheduled scan that files tickets through ticket-create-findings.
+description: Scan a repository for security vulnerabilities in Python, Java, JS/React and Swift code, dependencies, hardcoded secrets, Dockerfiles, compose files and container images. Runs semgrep, osv-scanner, gitleaks and trivy, triages the results, writes .security-scan/findings.json and report.md, and can schedule a recurring local scan that files tickets through ticket-create-findings.
 ---
 
 # Vulnerability Scan
 
-Proven scanners do the mechanical detection. You do the triage: drop false positives, judge real impact, and explain each finding so a developer can act on it. The output is `findings.json`, the contract that [ticket-create-findings](../ticket-create-findings/SKILL.md) turns into tickets.
+Proven scanners do the mechanical detection. You do the triage: drop false positives, judge real impact, and explain each finding so a developer can act on it. The output is `findings.json`, the contract that the `ticket-create-findings` skill turns into tickets. It is a separate skill, so it may not be installed.
 
 | What | Tool | Notes |
 |---|---|---|
@@ -21,11 +21,13 @@ In the commands below, replace `<skill-dir>` with the directory containing this 
 
 ## Step 1: Preflight
 
+On Windows, run these commands with `python` (or `py -3`) instead of `python3`.
+
 ```bash
 python3 <skill-dir>/scripts/scan.py <root> --check
 ```
 
-It lists each tool as `ok` or `MISSING` with its `brew install` command.
+It lists each tool as `ok` or `MISSING` with its install command (`brew install` on macOS and Linux, `scoop` or `pip` on Windows).
 - **Interactive session:** if a tool is missing, show the commands and ask whether to install them. Don't install without a yes.
 - **Scheduled (unattended) run:** never install anything. Scan with what is available; the skipped checks appear in the output and must appear in your run summary, so a missing tool never reads as "no vulnerabilities".
 
@@ -90,12 +92,14 @@ Tell the user it runs only while the app is open; a missed run happens at the ne
 
 | Failure | Fix |
 |---|---|
-| `--check` shows a tool as `MISSING` | Interactive: offer its `brew install` command. Unattended: scan without it and name the skipped check in the summary. |
+| `python3` isn't found, or opens the Microsoft Store (Windows) | Run the same command with `python` or `py -3`. If neither works, ask the user to install Python 3. Never guess what the script would have output. |
+| `--check` shows a tool as `MISSING` | Interactive: offer the install command it prints. Unattended: scan without it and name the skipped check in the summary. |
 | A scanner is recorded as `error: ...` in `tools` | Read the message, fix the cause (network, auth, unsupported file), and re-run the scan. If it can't be fixed, report that check as failed, never as clean. |
 | `trivy image` fails to pull an image (offline, private registry, rate limit) | Re-run with `--no-images` and report the images as not scanned. For a private registry, ask the user to `docker login` first. |
 | `findings.json` is invalid after triage edits | Re-read the file, fix the JSON syntax at the reported position, and validate with `python3 -m json.tool <root>/.security-scan/findings.json`. |
+| The `ticket-create-findings` skill isn't installed | Keep `findings.json` and `report.md` as they are. Interactive: tell the user that filing tickets needs that skill installed, and don't offer a schedule. Unattended: say in the summary that no tickets were filed because the skill is missing. Never file tickets by hand. |
 | The schedule's `git pull --ff-only` fails | Scan the current checkout and say in the summary that it may be stale. |
-| `create_scheduled_task` isn't available in this agent | Give the user the scheduled prompt and suggest cron or their agent's own scheduler. |
+| `create_scheduled_task` isn't available in this agent | Give the user the scheduled prompt and suggest their agent's own scheduler, cron (macOS, Linux) or Task Scheduler (Windows). |
 
 ---
 

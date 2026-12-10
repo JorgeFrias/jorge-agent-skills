@@ -52,6 +52,10 @@ from typing import Dict, List, Optional, Set, Tuple
 from collect_evidence import KIND_DIRS, build_evidence, parse_languages
 
 
+# README, SKILL and index docs belong to the folder they sit in: never suggest moving them.
+PINNED_DOCS = {"readme", "skill", "index", "agents", "claude"}
+
+
 # ----------------------------------------------------------------------
 # Move map
 # ----------------------------------------------------------------------
@@ -184,11 +188,8 @@ def _test_suggestion(test_path: str, language: str, feature_dir: str) -> Optiona
     return None if suggestion == test_path else suggestion
 
 
-def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
-    files = {f["path"]: f for f in ev["files"]}
-    prod = [p for p, f in files.items() if not f["is_test"]]
-    new = {p: layout.new_path(p) for p in files}
-
+def _move_problems(files: Dict[str, dict], layout: Layout, new: Dict[str, str]) -> List[str]:
+    """Map mistakes: two files landing on one path, and move sources that match no scanned file."""
     problems: List[str] = []
     seen: Dict[str, str] = {}
     for old, dst in new.items():
@@ -202,20 +203,13 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
     for src, _ in layout.dir_moves:
         if not any(p.startswith(src + "/") for p in known):
             problems.append(f"folder move matches no scanned file: {src}/")
+    return problems
 
-    feat = {p: layout.feature_of(new[p]) for p in prod}
-    before_unit = {p: layout.unit_of(p) for p in prod}
-    after_unit = {p: layout.unit_of(new[p]) for p in prod}
 
-    edges = [(s, d, float(w)) for s, d, w in ev["edges"]]
-    co = [(a, b, float(n)) for a, b, n, _ in ev["cochange"]["pairs"]]
-    metrics = {
-        "reference_locality": {"before": _locality(edges, before_unit.get), "after": _locality(edges, after_unit.get)},
-        "cochange_locality": {"before": _locality(co, before_unit.get), "after": _locality(co, after_unit.get)},
-    }
-
+def _feature_stats(files: Dict[str, dict], prod: List[str], new: Dict[str, str], feat: Dict[str, Optional[str]],
+                   before_unit: Dict[str, str], after_unit: Dict[str, str], layout: Layout) -> Dict[str, dict]:
+    """Per feature: folder, file counts, subfolders, places before and after, and empty edge tallies."""
     features = sorted({f for f in feat.values() if f and not f.startswith("shared:")})
-    shared = sorted({f for f in feat.values() if f and f.startswith("shared:")})
     fdirs = feature_dirs(layout, list(new.values()))
     per_feature: Dict[str, dict] = {}
     for name in features:
@@ -236,10 +230,17 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
             "undocumented": sum(len(files[p]["undocumented"]) for p in members),
             "entry_points": [p for p in members if files[p]["entry_points"]],
         }
+    return per_feature
 
-    consumers: Dict[str, Set[str]] = defaultdict(set)  # shared module -> features using it
-    outside_users: Dict[str, Set[str]] = defaultdict(set)  # shared module -> files outside any feature using it
-    foreign_users: Dict[str, Set[str]] = defaultdict(set)  # feature file -> other features using it
+
+def _tally_edges(edges: List[Tuple[str, str, float]], feat: Dict[str, Optional[str]], per_feature: Dict[str, dict],
+                 problems: List[str]):
+    """Adds edge weights to per_feature and returns (shared module -> features using it, shared module -> files
+    outside any feature using it, feature file -> other features using it). A shared module depending on a
+    feature is appended to problems."""
+    consumers: Dict[str, Set[str]] = defaultdict(set)
+    outside_users: Dict[str, Set[str]] = defaultdict(set)
+    foreign_users: Dict[str, Set[str]] = defaultdict(set)
     for s, d, w in edges:
         fs, fd = feat.get(s), feat.get(d)
         if fs and not fs.startswith("shared:"):
@@ -256,7 +257,11 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
             problems.append(f"shared module {fs[7:]} depends on feature {fd} ({s} -> {d})")
         elif not fs and fd and fd.startswith("shared:"):
             outside_users[fd].add(s)
+    return consumers, outside_users, foreign_users
 
+
+def _feature_flags(per_feature: Dict[str, dict], threshold: int) -> List[dict]:
+    """Sets each feature's cohesion and flags coupling and folder-shape problems."""
     flags: List[dict] = []
     for name, info in per_feature.items():
         cross = sum(info["cross_out"].values()) + sum(info["cross_in"].values())
@@ -270,9 +275,16 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
         if info["flat_files"] > threshold:
             flags.append({"flag": "FLAT_TOO_BIG", "target": name,
                           "detail": f"{info['flat_files']} files flat in {info['dir']}/; split by role"})
-        if info["subfolders"] and info["files"] <= threshold:
+        role_folders = [d for d in info["subfolders"] if d.lower() in KIND_DIRS]  # sub-features are fine
+        if role_folders and info["files"] <= threshold:
             flags.append({"flag": "PREMATURE_SUBFOLDERS", "target": name,
-                          "detail": f"{info['files']} files but subfolders {', '.join(info['subfolders'])}; keep flat"})
+                          "detail": f"{info['files']} files but role subfolders {', '.join(role_folders)}; keep flat"})
+    return flags
+
+
+def _foreign_user_flags(foreign_users: Dict[str, Set[str]], files: Dict[str, dict], feat: Dict[str, Optional[str]],
+                        new: Dict[str, str]) -> List[dict]:
+    flags: List[dict] = []
     for path, users in sorted(foreign_users.items()):
         owner = feat[path]
         is_entry = bool(files[path]["entry_points"])
@@ -280,7 +292,14 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
                       "detail": f"owned by {owner}, also used by {', '.join(sorted(users))}"
                                 + (" (entry point: fine to import directly)" if is_entry else
                                    "; move to a shared module unless it is the feature's public entry")})
-    shared_info = {}
+    return flags
+
+
+def _shared_modules(prod: List[str], feat: Dict[str, Optional[str]], consumers: Dict[str, Set[str]],
+                    outside_users: Dict[str, Set[str]]) -> Tuple[Dict[str, dict], List[dict]]:
+    """Per shared module: file count and the features using it; flags modules with one consumer or none."""
+    shared = sorted({f for f in feat.values() if f and f.startswith("shared:")})
+    shared_info, flags = {}, []
     for module in shared:
         members = [p for p in prod if feat[p] == module]
         users = sorted(consumers.get(module, set()))
@@ -296,6 +315,12 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
             if users and outside:
                 detail += f"; {outside} files outside the features also use it"
             flags.append({"flag": "SINGLE_CONSUMER", "target": module[7:], "detail": detail})
+    return shared_info, flags
+
+
+def _leftover_flags(prod: List[str], feat: Dict[str, Optional[str]], new: Dict[str, str], layout: Layout) -> List[dict]:
+    """Files outside every feature and shared module: kind folders that remain, and the unassigned files."""
+    flags: List[dict] = []
     kind_left = Counter()  # outermost kind folder -> files still inside it
     for p in prod:
         if feat[p]:
@@ -311,7 +336,11 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
     if unassigned and (layout.feature_roots or layout.shared_roots):
         flags.append({"flag": "UNASSIGNED", "target": f"{len(unassigned)} files",
                       "detail": ", ".join(unassigned[:10]) + (" ..." if len(unassigned) > 10 else "")})
+    return flags
 
+
+def _test_moves(files: Dict[str, dict], feat: Dict[str, Optional[str]], new: Dict[str, str],
+                per_feature: Dict[str, dict]) -> List[dict]:
     tests = []
     for p, f in files.items():
         if not f["is_test"] or not f["depends_on"]:
@@ -328,9 +357,16 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
             continue
         suggestion = _test_suggestion(new[p], f["language"], per_feature[target]["dir"])
         tests.append({"test": p, "feature": target, "suggested": suggestion})
+    return tests
 
+
+def _doc_moves(docs_ev: List[dict], feat: Dict[str, Optional[str]], per_feature: Dict[str, dict],
+               layout: Layout, new: Dict[str, str], root: str) -> List[dict]:
     docs = []
-    for d in ev["docs"]:
+    taken = set(new.values()) | {d["path"] for d in docs_ev}  # never suggest a path that is already in use
+    for d in docs_ev:
+        if PurePosixPath(d["path"]).stem.lower() in PINNED_DOCS:
+            continue
         by_feature = Counter()
         for src, n in d["mentions"].items():
             if src in feat and feat[src]:
@@ -340,21 +376,53 @@ def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
             continue
         top, n = by_feature.most_common(1)[0]
         home = per_feature[top]["dir"] if top in per_feature else top[7:]
+        suggested = f"{home}/{PurePosixPath(d['path']).name}"
         if n / total >= 0.6 and not layout.new_path(d["path"]).startswith(home + "/"):  # a folder move may carry it
-            docs.append({"doc": d["path"], "feature": top, "share": round(n / total, 2),
-                         "suggested": f"{home}/{PurePosixPath(d['path']).name}"})
+            if suggested in taken or (Path(root) / suggested).exists():
+                continue
+            taken.add(suggested)
+            docs.append({"doc": d["path"], "feature": top, "share": round(n / total, 2), "suggested": suggested})
         elif n / total < 0.6:
             docs.append({"doc": d["path"], "feature": None, "share": round(n / total, 2),
                          "suggested": None, "spread": dict(by_feature.most_common(4))})
+    return docs
 
-    feature_places = [i["places_before"] for i in per_feature.values()]
-    after_places = [i["places_after"] for i in per_feature.values()]
+
+def _average(values: List[int]) -> Optional[float]:
+    return round(sum(values) / len(values), 2) if values else None
+
+
+def score(ev: dict, layout: Layout, threshold: int = 8) -> dict:
+    files = {f["path"]: f for f in ev["files"]}
+    prod = [p for p, f in files.items() if not f["is_test"]]
+    new = {p: layout.new_path(p) for p in files}
+    problems = _move_problems(files, layout, new)
+
+    feat = {p: layout.feature_of(new[p]) for p in prod}
+    before_unit = {p: layout.unit_of(p) for p in prod}
+    after_unit = {p: layout.unit_of(new[p]) for p in prod}
+
+    edges = [(s, d, float(w)) for s, d, w in ev["edges"]]
+    co = [(a, b, float(n)) for a, b, n, _ in ev["cochange"]["pairs"]]
+    metrics = {
+        "reference_locality": {"before": _locality(edges, before_unit.get), "after": _locality(edges, after_unit.get)},
+        "cochange_locality": {"before": _locality(co, before_unit.get), "after": _locality(co, after_unit.get)},
+    }
+
+    per_feature = _feature_stats(files, prod, new, feat, before_unit, after_unit, layout)
+    consumers, outside_users, foreign_users = _tally_edges(edges, feat, per_feature, problems)
+    flags = _feature_flags(per_feature, threshold) + _foreign_user_flags(foreign_users, files, feat, new)
+    shared_info, shared_flags = _shared_modules(prod, feat, consumers, outside_users)
+    flags += shared_flags + _leftover_flags(prod, feat, new, layout)
+
     metrics["places_per_feature"] = {
-        "before": round(sum(feature_places) / len(feature_places), 2) if feature_places else None,
-        "after": round(sum(after_places) / len(after_places), 2) if after_places else None,
+        "before": _average([i["places_before"] for i in per_feature.values()]),
+        "after": _average([i["places_after"] for i in per_feature.values()]),
     }
     metrics["cross_feature_weight"] = sum(sum(i["cross_out"].values()) for i in per_feature.values())
 
+    tests = _test_moves(files, feat, new, per_feature)
+    docs = _doc_moves(ev["docs"], feat, per_feature, layout, new, ev["root"])
     for info in per_feature.values():
         for key in ("cross_out", "cross_in", "shared_deps"):
             info[key] = dict(info[key].most_common())
@@ -495,4 +563,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows pipes default to cp1252, which crashes on non-ASCII
+    sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())

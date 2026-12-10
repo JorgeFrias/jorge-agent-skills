@@ -230,7 +230,7 @@ def git_cochange(root: Path, files: Set[str], max_commits: int, max_commit_files
         out = subprocess.run(
             ["git", "-C", str(root), "log", "--no-merges", "--relative", "--name-only", "--format=%x1e",
              "-n", str(max_commits), "--", "."],
-            capture_output=True, text=True, check=True, timeout=120,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True, timeout=120,
         ).stdout
     except (OSError, subprocess.SubprocessError):
         return result
@@ -320,12 +320,25 @@ def directory_summary(prod: List[FileFacts], edges: Dict[Tuple[str, str], int]) 
     return result
 
 
+def _identifier_like(name: str) -> bool:
+    """`CartView` and `collect_evidence` read as code; `scan` or `render` may just be English words."""
+    return "_" in name or any(c.isupper() for c in name)
+
+
+def _alternation(words: Iterable[str]) -> str:
+    words = sorted(words, key=len, reverse=True)
+    return "|".join(re.escape(w) for w in words) if words else "(?!)"
+
+
 def doc_mentions(root: Path, docs: List[str], prod: List[FileFacts]) -> List[dict]:
-    """For each doc, the source files whose type names or file names it mentions."""
+    """For each doc, the source files whose type names or file names it mentions. A file counts by its name with
+    extension (`scan.py`); a name that reads as a plain word (`scan`) counts only as code (`` `scan` ``, `scan(`)."""
     names: Dict[str, Set[str]] = defaultdict(set)
+    extensions: Dict[str, Set[str]] = defaultdict(set)
     for f in prod:
         if len(f.stem) >= 4:
             names[f.stem].add(f.path)
+            extensions[f.stem].add(PurePosixPath(f.path).suffix)
         for decl in f.declared:
             if decl.public and len(decl.name) >= 4:
                 names[decl.name].add(f.path)
@@ -333,13 +346,22 @@ def doc_mentions(root: Path, docs: List[str], prod: List[FileFacts]) -> List[dic
     result = []
     if not unique:
         return [{"path": d, "mentions": {}} for d in docs]
-    pattern = re.compile(r"\b(" + "|".join(re.escape(n) for n in sorted(unique, key=len, reverse=True)) + r")\b")
+    file_names = {n + ext: n for n in unique for ext in extensions.get(n, ())}
+    plain = _alternation(n for n in unique if not _identifier_like(n))
+    pattern = re.compile(
+        rf"\b(?P<file>{_alternation(file_names)})\b"
+        rf"|\b(?P<ident>{_alternation(n for n in unique if _identifier_like(n))})\b"
+        rf"|`(?P<code>{plain})`|\b(?P<call>{plain})\("
+    )
     for doc in docs:
         try:
             text = (root / doc).read_text(encoding="utf-8", errors="replace")
         except OSError:
             continue
-        counts = Counter(unique[m.group(1)] for m in pattern.finditer(text))
+        counts = Counter(
+            unique[file_names[m.group("file")] if m.group("file") else m.group("ident") or m.group("code") or m.group("call")]
+            for m in pattern.finditer(text)
+        )
         result.append({"path": doc, "mentions": dict(counts.most_common(15))})
     return result
 
@@ -544,6 +566,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     ev = build_evidence(args.root, parse_languages(args.lang), not args.no_git, args.max_commits,
                         args.max_commit_files)
     if args.output:
+        if not args.output.parent.exists():
+            # a folder made only for this output ignores itself, so the repo's .gitignore stays untouched
+            args.output.parent.mkdir(parents=True)
+            (args.output.parent / ".gitignore").write_text("*\n", encoding="utf-8")
         args.output.write_text(json.dumps(ev, indent=2) + "\n", encoding="utf-8")
     if args.format == "json":
         print(json.dumps(ev, indent=2))
@@ -553,4 +579,6 @@ def main(argv: Optional[List[str]] = None) -> int:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows pipes default to cp1252, which crashes on non-ASCII
+    sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())

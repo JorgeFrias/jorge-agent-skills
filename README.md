@@ -14,6 +14,8 @@ git clone https://github.com/JorgeFrias/agent-skills.git
 cd agent-skills && ./install.sh
 ```
 
+On Windows, in PowerShell: `cd agent-skills; .\install.ps1`. It does the same as `install.sh`. Without Developer Mode (or an elevated shell) it can't make symlinks, so folders become junctions (still live) and agent files become copies (re-run it after `git pull`).
+
 `install.sh` symlinks each skill into `~/.claude/skills/`, and the `skills/` folder into `~/.agents/skills`, `~/.gemini/config/skills` and `~/.gemini/antigravity/skills`. It also symlinks each subagent in `agents/` into `~/.claude/agents/`. It is safe to re-run and leaves your other skills alone. If a real folder with the same name as one of these skills is already in `~/.claude/skills/`, it skips that skill with a warning, because the old copy would win.
 
 **To just use them** (installs a copy; pick one, and don't mix it with `install.sh`, or every skill shows up twice):
@@ -44,13 +46,13 @@ Names follow `<domain>-<category>[-<specialization>]`, so typing `/code`, `/code
 
 ### Requirements
 
-- **Python 3** for the skills with scripts (`code-analysis-*`, `code-refactor-srp-dry`, `skill-review`, `ticket-create-findings`).
-- **`code-analysis-security`**: semgrep, osv-scanner, gitleaks and trivy. Its `--check` step lists what's missing with the `brew install` command.
+- **Python 3** for the skills with scripts. On Windows the command is usually `python` (or `py`), not `python3`; read the commands in this repo that way. (`code-analysis-*`, `code-refactor-srp-dry`, `skill-review`, `ticket-create-findings`).
+- **`code-analysis-security`**: semgrep, osv-scanner, gitleaks and trivy. Its `--check` step lists what's missing with the install command (`brew` on macOS and Linux, `scoop` or `pip` on Windows).
 - **`ticket-create-findings`**: a `.vuln-tickets.yml` in the target repo, plus the Atlassian or Trello connector, or `gh auth login` for GitHub Issues.
 
 ## Updating
 
-- **Cloned:** `git pull`. Re-run `./install.sh` only after a skill folder is added, renamed or removed.
+- **Cloned:** `git pull`. Re-run `./install.sh` (or `.\install.ps1`) only after a skill folder is added, renamed or removed.
 - **Installed a copy:** use the update command from the install table.
 
 ## Adding a Skill

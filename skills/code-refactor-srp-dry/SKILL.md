@@ -75,6 +75,8 @@ Before refactoring an individual file, run the whole-project scanner to uncover 
 
 Execute [scan_project.py](./scripts/scan_project.py) from the target repository root:
 
+On Windows, run these commands with `python` (or `py -3`) instead of `python3`.
+
 ```bash
 # Full codebase scan (prioritizing top 10 hotspot files and functions)
 python3 <skill-dir>/scripts/scan_project.py
@@ -82,8 +84,9 @@ python3 <skill-dir>/scripts/scan_project.py
 # Focused scan on a target directory excluding tests
 python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --exclude-tests --top 10
 
-# Generate a clean Markdown audit report for PRs or artifacts
-python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --exclude-tests --format markdown > refactoring_opportunities.md
+# Markdown audit report for PRs or artifacts: save the output as refactoring_opportunities.md with your
+# file-writing tool, not a shell `>` (Windows PowerShell 5.1 re-encodes redirected output)
+python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --exclude-tests --format markdown
 
 # Programmatic JSON output for tool integration
 python3 <skill-dir>/scripts/scan_project.py <target_dir>/ --format json
@@ -104,7 +107,7 @@ The project scanner computes multi-dimensional health metrics across every Pytho
 | **Function Length** | $\le 25$ lines (`--max-lines`) | Bloated functions almost always mix orchestration, business rules, and low-level data transformation. |
 | **Cyclomatic Complexity (CC)** | $\le 8$ (`--max-complexity`) | Measures independent execution paths (`if`, `for`, `while`, `except`, `assert`, boolean operators). High CC indicates high bug risk and poor testability. |
 | **Parameter Count** | $\le 6$ (`--max-params`) | Functions with 7+ parameters usually lack proper data models (e.g. dataclass / Pydantic) or perform multiple distinct actions. |
-| **Duplicate Code Blocks** | $\ge 6$ lines (`--min-duplicate-lines`) | Uses normalized line-window hashing (ignoring comments/whitespace) to detect identical or near-identical logic duplicated across files. |
+| **Duplicate Code Blocks** | $\ge 6$ lines (`--min-duplicate-lines`) | Uses normalized line-window hashing (ignoring comments/whitespace) to detect identical or near-identical logic duplicated across files. Byte-identical files (intentional copies of a shared helper) are folded into one entry with `(+N identical copies)` and are not reported as duplicates. |
 | **Repeated Literal Collections** | 3+ string tuples | Identifies identical schema lists or constants repeated in multiple modules instead of a shared constant. |
 | **Refactoring Priority Score** | Weighted composite score | Combines line violations, complexity overage, duplicate lines, and function count to rank files in order of refactoring urgency. |
 
@@ -281,10 +284,13 @@ Before declaring the refactoring complete, verify:
 
 | Failure | Fix |
 |---|---|
+| `python3` isn't found, or opens the Microsoft Store (Windows) | Run the same command with `python` or `py -3`. If neither works, ask the user to install Python 3. Never guess what the script would have output. |
 | `Path '<path>' does not exist` / `Path not found` | Check the path from the current directory, or pass an absolute path. |
 | The project isn't Python, Swift, JavaScript or TypeScript | Tell the user the scanners only read those languages. Apply the stages by hand. |
 | `measure_function_lengths.py` exits 1 | That only means some functions are over `--max-lines`. Read the list; it isn't an error. |
 | `Error parsing <file>` | The file has a syntax error or newer syntax than the running Python supports. Run it with the project's Python. |
 | A JS/TS function's line range runs past its real end, or a function is missing | An apostrophe in JSX text or an unusual regex hid a bracket. Read the function in the file and judge it by hand; don't refactor on that number alone. |
+| `No module named pytest` when running the tests | The suite may be unittest: run `python3 -m unittest discover -p 'test_*.py'` from the tests' folder. Ask the user before installing pytest. |
+| A file shows `(+N identical copies)` | The copies are byte-identical, so they are counted once. If the repo keeps them in sync on purpose (each skill or package must stand alone), leave them; otherwise suggest one shared module. Change every copy together. |
 | The project has no tests | Write characterization tests for the target function before extracting anything, or ask the user before refactoring untested code. |
 | Tests fail after an extraction | Revert that one extraction with `git restore <file>`, then redo it smaller. Never change a test to fit the refactor. |

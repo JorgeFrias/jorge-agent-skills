@@ -31,6 +31,8 @@ Every finding belongs to one group. The user can opt a repo out of a whole group
 
 ## Step 2: Lint
 
+On Windows, run these commands with `python` (or `py -3`) instead of `python3`.
+
 ```bash
 python3 <skill-dir>/scripts/lint_skills.py <target> --format json --skip <linter rules of opted-out groups>
 ```
@@ -72,6 +74,6 @@ Don't fix anything yet. Use your interactive question tool if you have one (such
 | Exit 2, `unknown rule(s) in --skip` | Use the linter rule ids from the Rule groups table. Groups without linter rules have nothing to skip. |
 | Exit 2, `path not found` | Check the path from the current directory, or use an absolute path. |
 | A skill is missing from the list | It may be in a skipped folder (`.git`, `node_modules`, a virtualenv) or its file isn't named exactly `SKILL.md`. Lint its folder directly. |
-| `python3` is missing | Skip Step 2, review every rule by reading, and say in the report that the lint pass didn't run. |
+| `python3` is missing | On Windows, try `python` or `py -3` first. If none works, skip Step 2, review every rule by reading, and say in the report that the lint pass didn't run. |
 | The user picks no groups | Stop after the report. Offer to record the opted-out groups (Step 5.3) so the next review is shorter. |
 | A fix breaks the skill's script tests | Revert that change (`git restore <file>`) and report it. Never weaken a test to make it pass. |

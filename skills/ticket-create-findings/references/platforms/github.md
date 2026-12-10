@@ -24,8 +24,7 @@ Any issue, open or closed, counts as existing.
 Write the body to a temp file so markdown and backticks survive the shell:
 
 ```bash
-gh issue create -R <github.repo> --title "<ticket.title>" --body-file <tmpfile> \
-  --label security --label "<priority_map[severity]>"
+gh issue create -R <github.repo> --title "<ticket.title>" --body-file <tmpfile> --label security --label "<priority_map[severity]>"
 ```
 
 Pass a `--label` for each configured label, plus the priority label if `priority_map` is set and that label exists. The command prints the issue URL.

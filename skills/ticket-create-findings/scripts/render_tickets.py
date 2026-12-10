@@ -73,7 +73,7 @@ def main(argv=None):
     ap.add_argument("findings")
     ap.add_argument("--min-severity", default="high", choices=SEVERITIES)
     args = ap.parse_args(argv)
-    with open(args.findings) as fh:
+    with open(args.findings, encoding="utf-8") as fh:
         try:
             data = json.load(fh)
         except json.JSONDecodeError as e:
@@ -88,4 +88,6 @@ def main(argv=None):
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows pipes default to cp1252, which crashes on non-ASCII
+    sys.stderr.reconfigure(encoding="utf-8")
     sys.exit(main())

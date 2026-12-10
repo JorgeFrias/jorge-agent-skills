@@ -1,6 +1,6 @@
 ---
 name: ticket-create-findings
-description: File tickets for triaged findings (code-analysis-security's findings.json, or any file with the same shape) on the project's configured platform (Jira, Trello or GitHub Issues), set in a .vuln-tickets.yml at the repo root. Skips findings that already have a ticket in any state by searching for each finding's fingerprint, asks for approval on a project's first run, and caps unattended scheduled runs.
+description: File tickets for triaged findings (code-analysis-security's findings.json, or any file with the same shape) on the platform set in the repo's .vuln-tickets.yml (Jira, Trello or GitHub Issues). Skips findings that already have a ticket in any state by searching for each fingerprint, asks for approval on a project's first run, and caps unattended scheduled runs.
 ---
 
 # Create Tickets from Findings
@@ -26,6 +26,8 @@ Read `<root>/.vuln-tickets.yml`.
 Then read the platform adapter: [jira](./references/platforms/jira.md), [trello](./references/platforms/trello.md) or [github](./references/platforms/github.md). On the first interactive run, do the adapter's setup check.
 
 ## Step 2: Render the candidate tickets
+
+On Windows, run these commands with `python` (or `py -3`) instead of `python3`.
 
 ```bash
 python3 <skill-dir>/scripts/render_tickets.py <root>/.security-scan/findings.json --min-severity <min_severity>
@@ -59,6 +61,7 @@ Report:
 
 | Failure | Fix |
 |---|---|
+| `python3` isn't found, or opens the Microsoft Store (Windows) | Run the same command with `python` or `py -3`. If neither works, ask the user to install Python 3. Never guess what the script would have output. |
 | `findings.json` is missing | Run code-analysis-security first, or ask the user for the path to their findings file. |
 | `render_tickets.py` says `findings.json does not match the contract`, or the JSON doesn't parse | It lists each finding's missing field or bad severity. Fix the skill that wrote the file (contract below), not the payloads, and re-run. |
 | Connector not connected, or `gh` not signed in | Interactive: tell the user which one to connect (`gh auth login`, or the Atlassian or Trello connector) and stop. Unattended: stop and report it. |

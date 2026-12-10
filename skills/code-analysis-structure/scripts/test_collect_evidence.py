@@ -326,6 +326,39 @@ class TestEvidence(unittest.TestCase):
             self.assertEqual(doc["mentions"], {"App/Services/CheckoutService.swift": 2,
                                                "App/Networking/APIClient.swift": 1})
 
+    def test_plain_word_file_names_count_only_with_extension_or_as_code(self):
+        # The word "scan" in prose used to count as a mention of scan.py.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, {"tool/scan.py": "def scan_all():\n    pass\n", "tool/render.py": "def render():\n    pass\n"})
+            write(root, {"docs/guide.md": "We scan and render things. Run scan.py, then `render` or render().\n"})
+            ev = build_evidence(root, use_git=False)
+            doc = next(d for d in ev["docs"] if d["path"] == "docs/guide.md")
+            self.assertEqual(doc["mentions"], {"tool/render.py": 2, "tool/scan.py": 1})
+
+
+
+class TestOutputFolder(unittest.TestCase):
+    def run_main(self, root: Path, output: Path) -> None:
+        import sys
+        subprocess.run([sys.executable, str(Path(__file__).with_name("collect_evidence.py")), str(root),
+                        "--no-git", "--output", str(output), "--format", "json"], check=True, capture_output=True)
+
+    def test_new_output_folder_ignores_itself(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, {"app.py": "def main():\n    pass\n"})
+            out = root / ".code-analysis-structure" / "evidence.json"
+            self.run_main(root, out)
+            self.assertTrue(out.is_file())
+            self.assertEqual((out.parent / ".gitignore").read_text(encoding="utf-8"), "*\n")
+
+    def test_existing_folder_gets_no_gitignore(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            write(root, {"app.py": "def main():\n    pass\n"})
+            self.run_main(root, root / "evidence.json")
+            self.assertFalse((root / ".gitignore").exists())
 
 if __name__ == "__main__":
     unittest.main()

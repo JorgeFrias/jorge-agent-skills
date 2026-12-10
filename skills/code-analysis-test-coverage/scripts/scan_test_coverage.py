@@ -103,6 +103,7 @@ class TestFunctionInfo:
     parametrized_cases: int
     called_identifiers: Set[str] = field(default_factory=set)
     route_paths_called: Set[str] = field(default_factory=set)
+    import_tokens: Set[str] = field(default_factory=set)  # dotted parts and names of the file's imports
 
 
 @dataclass
@@ -260,17 +261,44 @@ class ASTComplexityAndBranchVisitor(ast.NodeVisitor):
                 self.guard_null_count += 1
 
 
+def module_imports(tree: ast.AST) -> Tuple[Set[str], Dict[str, str]]:
+    """Import tokens (every dotted part and imported name) and module aliases ({bound name: module's last
+    part}) for `import a.b as c` style imports. `from a import b` names may be functions, so they are tokens only."""
+    tokens: Set[str] = set()
+    aliases: Dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                tokens.update(parts)
+                if alias.asname:
+                    aliases[alias.asname] = parts[-1]
+                else:
+                    aliases[parts[0]] = parts[0]
+        elif isinstance(node, ast.ImportFrom):
+            tokens.update((node.module or "").split("."))
+            tokens.update(alias.name for alias in node.names)
+    tokens.discard("")
+    return tokens, aliases
+
+
 class TestSuiteAnalyzer(ast.NodeVisitor):
     """Analyzes a test file to collect all test functions, assertions, and called identifiers."""
 
     def __init__(self, file_path: str):
         self.file_path = file_path
         self.tests: List[TestFunctionInfo] = []
+        self._import_tokens: Set[str] = set()
+        self._module_aliases: Dict[str, str] = {}
         self._current_test: Optional[TestFunctionInfo] = None
         self._assertion_count = 0
         self._has_pytest_raises = False
         self._called_ids: Set[str] = set()
         self._route_paths: Set[str] = set()
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self._import_tokens, self._module_aliases = module_imports(node)
+        self.generic_visit(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._process_test_function(node)
@@ -316,6 +344,7 @@ class TestSuiteAnalyzer(ast.NodeVisitor):
             has_pytest_raises=False,
             is_parametrized=is_parametrized,
             parametrized_cases=parametrized_cases,
+            import_tokens=self._import_tokens,
         )
 
         for child in node.body:
@@ -344,16 +373,25 @@ class TestSuiteAnalyzer(ast.NodeVisitor):
             # Check for unittest self.assert* or pytest.raises
             if isinstance(node.func, ast.Attribute):
                 attr_name = node.func.attr
+                if attr_name in ("assertRaises", "assertRaisesRegex"):
+                    self._has_pytest_raises = True  # unittest's error-path test
+                if attr_name == "subTest":
+                    self._current_test.is_parametrized = True  # unittest's case matrix
                 if attr_name.startswith("assert"):
                     self._assertion_count += 1
                 elif attr_name == "raises":
                     self._has_pytest_raises = True
                     self._assertion_count += 1
 
-                # Record attribute call
-                self._called_ids.add(attr_name)
-                if isinstance(node.func.value, ast.Name):
-                    self._called_ids.add(f"{node.func.value.id}.{attr_name}")
+                # Record attribute call. `module.attr` is kept only qualified (with the module's real name), so
+                # `os.walk` never credits a local `walk`.
+                owner = node.func.value.id if isinstance(node.func.value, ast.Name) else None
+                if owner in self._module_aliases:
+                    self._called_ids.add(f"{self._module_aliases[owner]}.{attr_name}")
+                else:
+                    self._called_ids.add(attr_name)
+                    if owner:
+                        self._called_ids.add(f"{owner}.{attr_name}")
 
                 # Check for client.get("/route"), client.post(...)
                 if attr_name in ("get", "post", "put", "patch", "delete") and node.args:
@@ -446,6 +484,8 @@ class CodebaseCoverageScanner:
         self._direct_tests: Dict[int, List[TestFunctionInfo]] = {}
         self._callees: Dict[int, Set[Tuple[Optional[str], str, bool]]] = {}
         self._endpoints: Dict[int, bool] = {}
+        self._production_stems: Set[str] = set()  # module names of the scanned Python files
+        self._module_aliases: Dict[str, str] = {}  # imports of the Python file being analyzed
 
     def scan(self) -> List[FileCoverage]:
         """Perform full scan and return catalog of FileCoverage metrics."""
@@ -523,21 +563,40 @@ class CodebaseCoverageScanner:
             return True
         return any(part.endswith("Tests") for part in path.parts[:-1])
 
+    @staticmethod
+    def _is_python_test_file(path: Path, root: Path) -> bool:
+        """`test_*.py` / `*_test.py` anywhere, or any file inside a `tests/` or `test/` folder below `root`."""
+        if path.name.startswith("test_") or path.name.endswith("_test.py"):
+            return True
+        try:
+            parts = path.relative_to(root).parts[:-1]
+        except ValueError:
+            parts = path.parts[:-1]
+        return "tests" in parts or "test" in parts
+
     def _index_python_tests(self) -> None:
         search_roots = []
+        beside: Optional[Path] = None
         if self.tests_dir and self.tests_dir.exists():
             search_roots.append(self.tests_dir)
         else:
-            # Look for common test directories
+            # Common test directories, plus test files that sit beside the code under the target
             for candidate in ("tests", "api/tests", "Scripts/tests", "test"):
                 cand_path = Path(candidate)
                 if cand_path.exists() and cand_path.is_dir():
                     search_roots.append(cand_path)
+            beside = self.target_path.parent if self.target_path.is_file() else self.target_path
+            search_roots.append(beside)
 
+        seen: Set[Path] = set()
         for root in search_roots:
             for py_path, walk_root in self._iter_files(root, ".py"):
-                if self._should_ignore_file(py_path, root=walk_root):
+                resolved = py_path.resolve()
+                if resolved in seen or self._should_ignore_file(py_path, root=walk_root):
                     continue
+                if root is beside and not self._is_python_test_file(py_path, walk_root):
+                    continue
+                seen.add(resolved)
                 try:
                     with open(py_path, "r", encoding="utf-8", errors="replace") as f:
                         tree = ast.parse(f.read(), filename=str(py_path))
@@ -572,6 +631,7 @@ class CodebaseCoverageScanner:
                 continue
             self._analyze_swift_file(swift_path, content)
 
+        self._production_stems = {self._module_name(p) for p in py_files}
         for py_path in sorted(py_files):
             try:
                 with open(py_path, "r", encoding="utf-8", errors="replace") as f:
@@ -607,6 +667,7 @@ class CodebaseCoverageScanner:
 
     def _analyze_file(self, file_path: Path, tree: ast.AST, total_lines: int) -> None:
         functions: List[FunctionCoverage] = []
+        self._module_aliases = module_imports(tree)[1]
 
         for node in tree.body:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -668,12 +729,18 @@ class CodebaseCoverageScanner:
             endpoint_path=endpoint_path,
             endpoint_method=endpoint_method,
             is_private=node.name.startswith("_") and not node.name.endswith("__"),
-            callees=self._python_callees(node),
+            callees=self._python_callees(node, self._module_aliases),
         )
 
     @staticmethod
-    def _python_callees(node: Any) -> Set[Tuple[Optional[str], str, bool]]:
-        """Same shape as swift_coverage callees: `helper()`, `self.helper()`, `self.prop`, `Store.load()`."""
+    def _module_name(path: Path) -> str:
+        return path.parent.name if path.name == "__init__.py" else path.stem
+
+    @staticmethod
+    def _python_callees(node: Any, module_aliases: Optional[Dict[str, str]] = None) -> Set[Tuple[Optional[str], str, bool]]:
+        """Same shape as swift_coverage callees: `helper()`, `self.helper()`, `self.prop`, `Store.load()`.
+        A call on an imported module (`ast.walk()`) gets the qualifier `module:<name>`."""
+        module_aliases = module_aliases or {}
         found: Set[Tuple[Optional[str], str, bool]] = set()
         called_attrs = set()
         for child in ast.walk(node):
@@ -684,6 +751,9 @@ class CodebaseCoverageScanner:
                 elif isinstance(func, ast.Attribute):
                     called_attrs.add(id(func))
                     owner = func.value.id if isinstance(func.value, ast.Name) else "?"
+                    if owner in module_aliases:
+                        found.add((f"module:{module_aliases[owner]}", func.attr, True))
+                        continue
                     found.add(("self" if owner in ("self", "cls") else owner, func.attr, True))
         for child in ast.walk(node):
             if isinstance(child, ast.Attribute) and id(child) not in called_attrs and isinstance(child.value, ast.Name):
@@ -831,6 +901,10 @@ class CodebaseCoverageScanner:
         candidates = by_name.get(name, [])
         if not candidates:
             return []
+        if qualifier and qualifier.startswith("module:"):
+            # `scan.walk()` reaches only the module-level `walk` in a local `scan.py`; `os.walk()` reaches nothing.
+            module = qualifier[len("module:"):]
+            return [fc for fc in candidates if not fc.parent_class and Path(fc.file_path).stem == module]
         if qualifier in (None, "self", "Self"):
             same_type = [fc for fc in candidates if owner and fc.parent_class == owner]
             if same_type or not is_call:
@@ -867,7 +941,7 @@ class CodebaseCoverageScanner:
         if file_path.suffix == ".swift":
             return self._find_matching_swift_tests(func_name, parent_class)
         matched = []
-        base_stem = file_path.stem
+        base_stem = self._module_name(file_path)
         candidates = {
             f"test_{func_name}",
             f"test_{func_name.lower()}",
@@ -879,6 +953,21 @@ class CodebaseCoverageScanner:
 
         for test in self.test_inventory:
             t_name = test.test_name.lower()
+
+            # Endpoint path call match: route tests call the app, not the module
+            if endpoint_path and any(endpoint_path in r for r in test.route_paths_called):
+                matched.append(test)
+                continue
+
+            # Module-qualified call (`service.process()`)
+            if f"{base_stem}.{func_name}" in test.called_identifiers:
+                matched.append(test)
+                continue
+
+            # Bare names only count for tests that import this module or sit beside it, so one
+            # `test_main_*` doesn't credit every `main()` in the repository.
+            if not self._test_targets_module(test, file_path, base_stem):
+                continue
 
             # Direct name match
             if any(c.lower() in t_name for c in candidates):
@@ -893,12 +982,17 @@ class CodebaseCoverageScanner:
                 matched.append(test)
                 continue
 
-            # Endpoint path call match
-            if endpoint_path and any(endpoint_path in r for r in test.route_paths_called):
-                matched.append(test)
-                continue
-
         return matched
+
+    def _test_targets_module(self, test: TestFunctionInfo, file_path: Path, module: str) -> bool:
+        """The test imports `module`, is named after it (`test_<module>.py`), or imports no production module
+        at all and sits in the same folder."""
+        if module in test.import_tokens:
+            return True
+        test_path = Path(test.file_path)
+        if test_path.stem in (f"test_{module}", f"{module}_test"):
+            return True
+        return not (test.import_tokens & self._production_stems) and test_path.resolve().parent == file_path.resolve().parent
 
     def _find_matching_swift_tests(self, func_name: str, parent_path: Optional[str]) -> List[TestFunctionInfo]:
         """camelCase test names (`testTotalAppliesDiscount`), calls and member access (`sut.total`), and for
@@ -1257,4 +1351,6 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows pipes default to cp1252, which crashes on non-ASCII
+    sys.stderr.reconfigure(encoding="utf-8")
     main()

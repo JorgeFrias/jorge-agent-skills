@@ -168,6 +168,8 @@ class FileReport:
     srp_param_violations: int = 0
     dry_duplicate_lines: int = 0
     refactor_score: float = 0.0
+    # Other paths with byte-identical content (intentional copies of a shared helper), counted once here.
+    identical_copies: List[str] = field(default_factory=list)
 
 
 class ComplexityVisitor(ast.NodeVisitor):
@@ -596,9 +598,10 @@ class ProjectScanner:
         self.duplicate_scanner = DuplicateCodeScanner(min_lines=min_duplicate_lines)
         self.literal_map: Dict[Tuple[str, ...], List[Tuple[str, int]]] = defaultdict(list)
         self.parse_errors: List[Tuple[str, str]] = []
+        self.identical_files: Dict[str, List[str]] = {}  # first path -> later paths with the same bytes
 
     def should_ignore_path(self, path: Path) -> bool:
-        rel_str = str(path.relative_to(self.root_path)) if path != self.root_path else "."
+        rel_str = path.relative_to(self.root_path).as_posix() if path != self.root_path else "."
         parts = set(path.parts)
 
         # Check default ignored directories
@@ -648,7 +651,7 @@ class ProjectScanner:
         source_files: List[Path] = []
         for root, dirs, files in os.walk(self.root_path):
             # Prune ignored directories in-place for fast traversal
-            dirs[:] = [d for d in dirs if not self.should_ignore_path(Path(root) / d)]
+            dirs[:] = sorted(d for d in dirs if not self.should_ignore_path(Path(root) / d))  # stable order: the first copy is kept
             for file_name in sorted(files):
                 file_path = Path(root) / file_name
                 if self.language_of(file_path) and not self.should_ignore_path(file_path):
@@ -656,13 +659,27 @@ class ProjectScanner:
         return source_files
 
     def scan(self) -> None:
+        first_by_digest: Dict[str, str] = {}
         for fpath in self.collect_source_files():
             try:
-                rel_path = str(fpath.relative_to(self.root_path))
+                rel_path = fpath.relative_to(self.root_path).as_posix()
             except ValueError:
                 rel_path = str(fpath)
             if rel_path == ".":
                 rel_path = fpath.name
+
+            # Fold byte-identical files into one entry, so N copies of a helper don't count N times.
+            try:
+                data = fpath.read_bytes()
+            except OSError:
+                data = b""  # the analyzer reports the read error
+            # empty or whitespace-only files (empty `__init__.py`) aren't copies of anything
+            digest = hashlib.sha256(data).hexdigest() if data.strip() else None
+            if digest in first_by_digest:
+                self.identical_files.setdefault(first_by_digest[digest], []).append(rel_path)
+                continue
+            if digest:
+                first_by_digest[digest] = rel_path
 
             analyzer = ANALYZERS[self.language_of(fpath)](fpath, rel_path)
             if not analyzer.analyze():
@@ -698,6 +715,10 @@ class ProjectScanner:
                 srp_complexity_violations=srp_comp,
                 srp_param_violations=srp_params,
             )
+
+        for first, copies in self.identical_files.items():
+            if first in self.file_reports:
+                self.file_reports[first].identical_copies = copies
 
         # Process duplicates and assign to file reports
         duplicates = self.duplicate_scanner.get_duplicates()
@@ -763,6 +784,7 @@ class ProjectScanner:
             "duplicate_block_occurrences": total_dup_occurrences,
             "duplicate_literals_count": len(duplicate_literals),
             "parse_errors_count": len(self.parse_errors),
+            "identical_copies_folded": sum(len(c) for c in self.identical_files.values()),
         }
 
     def get_top_hotspots(self, top_n: int = 10) -> List[FileReport]:
@@ -805,6 +827,11 @@ class ProjectScanner:
 # Output Formatters
 # ----------------------------------------------------------------------
 
+def _copies_note(report: FileReport) -> str:
+    n = len(report.identical_copies)
+    return f" (+{n} identical {'copy' if n == 1 else 'copies'})" if n else ""
+
+
 def format_text_output(scanner: ProjectScanner, top_n: int, summary_only: bool = False) -> str:
     summary = scanner.get_summary()
     hotspots = scanner.get_top_hotspots(top_n)
@@ -828,6 +855,10 @@ def format_text_output(scanner: ProjectScanner, top_n: int, summary_only: bool =
     lines.append(f"DRY Duplicate Literals:    {summary['duplicate_literals_count']:<5} (repeated schema tuples)")
     if summary["parse_errors_count"] > 0:
         lines.append(f"Parse Errors (Skipped):    {summary['parse_errors_count']}")
+    if summary["identical_copies_folded"]:
+        lines.append(f"Identical Copies Folded:   {summary['identical_copies_folded']:<5} (byte-identical files counted once)")
+        for first, copies in sorted(scanner.identical_files.items()):
+            lines.append(f"   {first} == {', '.join(copies)}")
     lines.append("-" * 80)
 
     # 1. Hotspot Files
@@ -840,7 +871,7 @@ def format_text_output(scanner: ProjectScanner, top_n: int, summary_only: bool =
         lines.append(
             f"#{idx:<9} {report.refactor_score:<8.1f} {report.total_lines:<8} "
             f"{report.srp_line_violations:<10} {report.srp_complexity_violations:<9} "
-            f"{report.dry_duplicate_lines:<10} {report.file_path}"
+            f"{report.dry_duplicate_lines:<10} {report.file_path}{_copies_note(report)}"
         )
 
     if summary_only:
@@ -921,7 +952,8 @@ def format_markdown_output(scanner: ProjectScanner, top_n: int, summary_only: bo
     lines.append(f"| SRP Line Violations | `{summary['srp_line_violations']}` | Functions > {scanner.max_lines} lines |")
     lines.append(f"| SRP Complexity Violations | `{summary['srp_complexity_violations']}` | Cyclomatic Complexity > {scanner.max_complexity} |")
     lines.append(f"| DRY Duplicate Blocks | `{summary['duplicate_blocks_count']}` | Blocks with {summary['duplicate_block_occurrences']} total locations |")
-    lines.append(f"| DRY Repeated Literals | `{summary['duplicate_literals_count']}` | Shared schema candidate tuples |\n")
+    lines.append(f"| DRY Repeated Literals | `{summary['duplicate_literals_count']}` | Shared schema candidate tuples |")
+    lines.append(f"| Identical Copies Folded | `{summary['identical_copies_folded']}` | Byte-identical files counted once |\n")
 
     lines.append("## Top Hotspot Files\n")
     lines.append("| Rank | File | Score | Total Lines | SRP Violations | High CC | Dup Lines |")
@@ -930,7 +962,7 @@ def format_markdown_output(scanner: ProjectScanner, top_n: int, summary_only: bo
         lines.append("| - | *No hotspot files detected* | - | - | - | - | - |")
     for idx, report in enumerate(hotspots, start=1):
         lines.append(
-            f"| #{idx} | [`{report.file_path}`](file://{scanner.root_path / report.file_path}) | **{report.refactor_score}** | {report.total_lines} | {report.srp_line_violations} | {report.srp_complexity_violations} | {report.dry_duplicate_lines} |"
+            f"| #{idx} | [`{report.file_path}`](file://{scanner.root_path / report.file_path}){_copies_note(report)} | **{report.refactor_score}** | {report.total_lines} | {report.srp_line_violations} | {report.srp_complexity_violations} | {report.dry_duplicate_lines} |"
         )
     lines.append("")
 
@@ -1007,6 +1039,7 @@ def format_json_output(scanner: ProjectScanner, top_n: int) -> str:
         "top_srp_complexity_offenders": complex_offenders,
         "top_dry_duplicates": duplicates,
         "top_dry_literals": dup_literals,
+        "identical_files": scanner.identical_files,
     }
     return json.dumps(payload, indent=2)
 
@@ -1126,4 +1159,6 @@ def main():
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8")  # Windows pipes default to cp1252, which crashes on non-ASCII
+    sys.stderr.reconfigure(encoding="utf-8")
     main()

@@ -76,6 +76,11 @@ Swift files are parsed by the dependency-free [swift_coverage.py](./scripts/swif
 - **Private members** are never proposed: `@testable import` reaches `internal`, not `private`, so they are tested through their callers.
 - **Functions without arguments** (`returnAllCards()`, computed properties) get a state-based plan instead of input-based tiers: populated state, an unreadable entry, empty state, and a matrix whose rows build instances through `@Sendable` closures (`{ @Sendable in <#Database empty#> }`), so class types work under Swift 6.
 
+Python notes:
+- **Test discovery**: without `--tests-dir`, `tests/`, `test/`, `api/tests/` and `Scripts/tests/` under the working directory, plus every `test_*.py` / `*_test.py` file (and any file in a `tests/` or `test/` folder) under the target, so tests kept beside the code are found.
+- **Matching**: a test counts for a function when it calls it as `module.func()`, or when it imports the function's module (or is named `test_<module>.py`, or imports no scanned module and sits in the same folder) and either calls `func()` or is named `test_<func>...`. A test name alone never credits a same-named function in another module, and calls on imported modules (`os.walk()`, `ast.walk()`) never resolve to a local function.
+- **pytest and unittest**: both are read. `self.assert*` calls count as assertions, `self.assertRaises` / `pytest.raises` as the error-path test, and `self.subTest` / `@pytest.mark.parametrize` as the case matrix.
+
 In the commands below, replace `<skill-dir>` with the directory containing this `SKILL.md` (for example, `~/.claude/skills/code-analysis-test-coverage` in Claude Code or `~/.gemini/config/skills/code-analysis-test-coverage` in Antigravity).
 
 ---
@@ -88,6 +93,8 @@ Before writing or refactoring tests for an individual file, run the whole-codeba
 
 Execute [scan_test_coverage.py](./scripts/scan_test_coverage.py) from the target repository root:
 
+On Windows, run these commands with `python` (or `py -3`) instead of `python3`.
+
 ```bash
 # Full codebase scan (prioritizing top 10 test deficit hotspots)
 python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --top 10
@@ -95,8 +102,9 @@ python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --top 10
 # Scan with explicit test directory mapping
 python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --tests-dir <tests_dir> --top 15
 
-# Generate a clean Markdown audit report for PRs, issues, or artifacts
-python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format markdown > test_coverage_audit.md
+# Markdown audit report for PRs, issues, or artifacts: save the output as test_coverage_audit.md with your
+# file-writing tool, not a shell `>` (Windows PowerShell 5.1 re-encodes redirected output)
+python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format markdown
 
 # Programmatic JSON output for tool integration
 python3 <skill-dir>/scripts/scan_test_coverage.py <target_dir>/ --format json
@@ -119,6 +127,19 @@ For Swift, pass `--xcresult <bundle.xcresult>` (from a run with code coverage on
 - `[EXECUTED_ONLY]`: the tests executed it but no test targets it; status rises from `UNTESTED` to `PARTIALLY_TESTED`.
 - `[NOT_EXECUTED]`: static matching claimed a test, but the run executed 0% of it; status drops to `UNTESTED`.
 - Executed line coverage also lowers the Test Deficit Score, and the report shows it per hotspot.
+
+For Python, measure what the tests executed with `coverage.py` when it is installed, or the standard library `trace` module when it isn't, and compare the missed lines with the hotspots by hand (the scanner reads only Xcode coverage):
+
+```bash
+# coverage.py (pip install coverage); use `-m pytest` instead of `-m unittest discover` for pytest suites
+python3 -m coverage run --branch -m unittest discover -p 'test_*.py'
+python3 -m coverage report -m
+
+# No coverage.py: the stdlib trace module writes <module>.cover files marking unexecuted lines with >>>>>>
+python3 -m trace --count --missing --summary -C .trace-coverage --module unittest discover -p 'test_*.py'
+```
+
+The `trace` summary also lists standard-library modules; read only the project's. A function the scanner marks `TESTED` whose lines show as missed is matched by name only: treat it as `UNTESTED`. Delete `.trace-coverage/` afterwards.
 
 ### 2. Metrics & Detection Capabilities
 
@@ -220,6 +241,8 @@ def test_sanitize_scalar_returns_none_when_input_is_whitespace_or_none():
     assert StringUtils.sanitize_frontmatter_scalar("   \n\t  ") is None
 ```
 
+The examples use pytest. For a unittest suite, write the same tiers as `unittest.TestCase` methods: `self.assertEqual` for Tier 1, `with self.assertRaises(ValueError):` (or `assertRaisesRegex`) for Tier 2, and a loop over a case table with `with self.subTest(case=...):` for Tier 4. Match the style the project already uses; never mix both in one file.
+
 #### Tier 4: Parameterized Equivalence Matrices
 Consolidate multi-branch testing into clean, data-driven tables:
 ```python
@@ -286,7 +309,7 @@ Before declaring testing work complete, verify:
    - Ensure descriptive test names and concise `# Why:` comments are applied.
 4. **Implement & Fortify Tests (Stage 3)**:
    - Add tests to the corresponding test file in the project's test suite (e.g. `tests/test_<module>.py`).
-   - Run tests using the repository's Python environment / `pytest` command, or for Swift `xcodebuild test -scheme <Scheme> -destination '<destination>'` / `swift test`.
+   - Run tests using the repository's Python environment: `pytest`, or `python3 -m unittest discover -p 'test_*.py'` for unittest suites (or when pytest isn't installed). For Swift `xcodebuild test -scheme <Scheme> -destination '<destination>'` / `swift test`.
 5. **Final Audit & Verification**:
    - Re-run [scan_test_coverage.py](./scripts/scan_test_coverage.py) on the modified module to confirm deficit score reduction.
    - Run full unit test suite to guarantee 100% test pass rate and backward stability.
@@ -297,8 +320,12 @@ Before declaring testing work complete, verify:
 
 | Failure | Fix |
 |---|---|
+| `python3` isn't found, or opens the Microsoft Store (Windows) | Run the same command with `python` or `py -3`. If neither works, ask the user to install Python 3. Never guess what the script would have output. |
 | The project isn't Python or Swift | Tell the user only Python and Swift are scanned. Apply the 4-tier schema by hand. |
 | Every function shows `[UNTESTED]` | The tests weren't found. Re-run with `--tests-dir <tests_dir>`, or for Swift run from the repo root so the sibling `MyAppTests/` is found. |
+| A Python function shows `TESTED` but a test only shares its name | Matching is static. Measure executed coverage with `coverage.py` or `python3 -m trace` (Stage 0) and trust the executed lines. |
+| `No module named pytest` | The suite may be unittest: run `python3 -m unittest discover -p 'test_*.py'`. If the tests use pytest features, ask the user before installing it. |
+| `No module named coverage` | Use the stdlib fallback: `python3 -m trace --count --missing --summary -C .trace-coverage --module unittest discover -p 'test_*.py'`. Never install packages unasked. |
 | `Error reading --xcresult` | Check the bundle path exists and came from a test run with coverage on. Otherwise drop `--xcresult` and say executed coverage is missing. |
 | `propose_test_schema.py`: `Error parsing file` | The file has a syntax error or newer syntax than the running Python supports. Run it with the project's Python, or fix the syntax first. |
 | `No matching functions found` | Check the `--function` spelling (`Type.method` for Swift methods), or drop `--function` to list them all. |

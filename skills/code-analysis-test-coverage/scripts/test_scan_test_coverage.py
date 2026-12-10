@@ -193,6 +193,75 @@ def test_validate_token_valid():
             self.assertEqual(fn.status, "PARTIALLY_TESTED")
 
 
+class TestMatchingByImportAndProximity(unittest.TestCase):
+
+    def _scan(self, files):
+        tmp = tempfile.mkdtemp()
+        for rel, text in files.items():
+            path = Path(tmp) / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text)
+        results = CodebaseCoverageScanner(target_path=tmp).scan()
+        return {(Path(f.file_path).parent.name, fn.function_name): fn for f in results for fn in f.functions}
+
+    def test_tests_beside_the_sources_are_found(self):
+        # Why: skills keep test_*.py next to the scripts; a scan that only looks in tests/ finds none.
+        fns = self._scan({
+            "a/calc.py": "def add(x, y):\n    return x + y\n",
+            "a/test_calc.py": "from calc import add\ndef test_add():\n    assert add(1, 2) == 3\n",
+        })
+        self.assertEqual(fns[("a", "add")].associated_tests, ["test_add"])
+
+    def test_a_test_name_credits_only_the_module_it_imports(self):
+        # Why: one test_main_* used to credit every main() in the repository.
+        fns = self._scan({
+            "a/one.py": "def main():\n    return 1\n",
+            "a/test_one.py": "import one\ndef test_main_runs():\n    assert one.main() == 1\n",
+            "b/two.py": "def main():\n    return 2\n",
+        })
+        self.assertEqual(fns[("a", "main")].associated_tests, ["test_main_runs"])
+        self.assertEqual(fns[("b", "main")].associated_tests, [])
+
+    def test_a_stdlib_module_call_never_resolves_to_a_local_function(self):
+        # Why: os.walk() in a test and ast.walk() in a tested caller both credited a local walk().
+        fns = self._scan({
+            "a/tree.py": "import ast\ndef walk(n):\n    return n\ndef parse(s):\n    return list(ast.walk(ast.parse(s)))\n",
+            "a/test_tree.py": "import os\nfrom tree import parse\ndef test_parse():\n    list(os.walk('.'))\n    assert parse('x')\n",
+        })
+        self.assertEqual(fns[("a", "parse")].associated_tests, ["test_parse"])
+        self.assertEqual(fns[("a", "walk")].status, "UNTESTED")
+        self.assertEqual(fns[("a", "walk")].covered_via, [])
+
+    def test_a_local_module_call_resolves_to_that_module(self):
+        # Why: helpers.walk() is a real call into the local helpers.py and must still pass coverage through.
+        fns = self._scan({
+            "a/helpers.py": "def walk(n):\n    return n\n",
+            "a/runner.py": "import helpers\ndef run(n):\n    return helpers.walk(n)\n",
+            "a/test_runner.py": "from runner import run\ndef test_run():\n    assert run(1) == 1\n",
+        })
+        self.assertEqual(fns[("a", "walk")].covered_via, ["run"])
+
+    def test_unittest_methods_are_matched_by_qualified_call(self):
+        # Why: unittest suites call module.func() from TestCase methods; those must count as direct tests.
+        fns = self._scan({
+            "a/calc.py": "def add(x, y):\n    return x + y\n",
+            "a/test_calc.py": "import unittest\nimport calc\nclass T(unittest.TestCase):\n    def test_sum(self):\n        self.assertEqual(calc.add(1, 2), 3)\n",
+        })
+        self.assertEqual(fns[("a", "add")].associated_tests, ["test_sum"])
+
+
+    def test_unittest_assert_raises_and_subtest_count_as_error_and_matrix_tests(self):
+        # Why: unittest suites have no pytest.raises or parametrize; their equivalents must clear the same flags.
+        tree = ast.parse(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n"
+            "        for v in (0, 1):\n            with self.subTest(v=v):\n                pass\n"
+            "        with self.assertRaises(ValueError):\n            int('x')\n"
+        )
+        analyzer = TestSuiteAnalyzer("test_t.py")
+        analyzer.visit(tree)
+        self.assertTrue(analyzer.tests[0].has_pytest_raises)
+        self.assertTrue(analyzer.tests[0].is_parametrized)
+
 class TestProposeTestSchemaGenerator(unittest.TestCase):
 
     def test_schema_generator_produces_descriptive_test_names_across_all_tiers(self):
@@ -302,6 +371,19 @@ class TestFormattingOutputs(unittest.TestCase):
         self.assertIsInstance(data, list)
         self.assertEqual(data[0]["file_path"], "api/sample.py")
 
+
+
+class TestWindowsPipeEncoding(unittest.TestCase):
+    def test_markdown_survives_a_cp1252_pipe(self):
+        """Windows pipes default to cp1252; the report's emoji must not crash the script."""
+        import os, subprocess, sys
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "mod.py").write_text("def f(x):\n    return x\n", encoding="utf-8")
+            env = dict(os.environ, PYTHONIOENCODING="cp1252")
+            proc = subprocess.run([sys.executable, str(Path(__file__).with_name("scan_test_coverage.py")), tmp,
+                                   "--format", "markdown"], capture_output=True, env=env)
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+        self.assertIn("🧪", proc.stdout.decode("utf-8"))
 
 if __name__ == "__main__":
     unittest.main()
