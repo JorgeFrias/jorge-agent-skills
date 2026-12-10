@@ -124,7 +124,8 @@ def _smallest_fix_above(vuln, pkg_name, installed):
 def parse_osv(data, root):
     out = []
     for res in data.get("results", []):
-        source = os.path.relpath(res.get("source", {}).get("path", ""), root)
+        # forward slashes on every OS, so the fingerprint and location match across machines
+        source = os.path.relpath(res.get("source", {}).get("path", ""), root).replace("\\", "/")
         for p in res.get("packages", []):
             pkg = p["package"]
             name, ver, eco = pkg.get("name", "?"), pkg.get("version", "?"), pkg.get("ecosystem", "?")

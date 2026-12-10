@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Unit tests for scan.py parsers, fingerprints, image discovery and merging (no scanners needed)."""
 
+import ntpath
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import scan
@@ -57,6 +59,17 @@ class TestOsv(unittest.TestCase):
         self.assertIn("CVE-2020-1", f["description"])
         self.assertIn("2 advisories", f["title"])
 
+
+    def test_windows_paths_give_the_same_fingerprint(self):
+        def data(path):
+            return {"results": [{"source": {"path": path}, "packages": [{
+                "package": {"name": "lodash", "version": "4.17.15", "ecosystem": "npm"},
+                "vulnerabilities": [{"id": "GHSA-a", "summary": "x"}]}]}]}
+        [posix] = scan.parse_osv(data("/r/app/package-lock.json"), "/r")
+        with mock.patch.object(scan.os, "path", ntpath):
+            [windows] = scan.parse_osv(data("C:\\r\\app\\package-lock.json"), "C:\\r")
+        self.assertEqual(windows["location"], "app/package-lock.json")
+        self.assertEqual(windows["fingerprint"], posix["fingerprint"])
 
 class TestDocker(unittest.TestCase):
     def test_dockerfile_skips_stages_scratch_and_vars(self):

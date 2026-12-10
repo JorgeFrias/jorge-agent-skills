@@ -41,7 +41,7 @@ jobs:
         run: python skills/skill-review/scripts/lint_skills.py skills
       - name: Script unit tests
         run: |
-          foreach ($d in Get-ChildItem skills/*/scripts -Directory) {
+          foreach ($d in Get-Item skills/*/scripts) {
             if (-not (Get-ChildItem $d -Filter 'test_*.py')) { continue }
             Write-Host "== $d"
             Push-Location $d
