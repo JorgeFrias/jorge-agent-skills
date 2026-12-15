@@ -12,67 +12,53 @@ fi
 
 CONFIG_DIR="${HOME}/.gemini/config"
 SKILLS_JSON="${CONFIG_DIR}/skills.json"
-CLAUDE_SKILLS_DIR="${HOME}/.claude/skills"
 
 mkdir -p "${CONFIG_DIR}"
 
 # 1. Create Antigravity & open-standard global discovery symlinks
 echo "Configuring Antigravity & global discovery directories..."
 ln -sfn "${SKILLS_DIR}" "${CONFIG_DIR}/skills"
-mkdir -p "${HOME}/.agents"
-ln -sfn "${SKILLS_DIR}" "${HOME}/.agents/skills"
+# ~/.agents/skills is a real folder with one link per skill: tools like `npx skills` install
+# into it, and a link to the whole folder would put their skills inside this repo.
+AGENTS_SKILLS_DIR="${HOME}/.agents/skills"
+if [[ -L "${AGENTS_SKILLS_DIR}" ]]; then
+  rm -f "${AGENTS_SKILLS_DIR}"
+fi
+mkdir -p "${AGENTS_SKILLS_DIR}"
+for existing in "${AGENTS_SKILLS_DIR}"/*; do
+  if [[ -L "${existing}" && ! -e "${existing}" && "$(readlink "${existing}" || true)" == "${SKILLS_DIR}/"* ]]; then
+    rm -f "${existing}"
+  fi
+done
+for skill_path in "${SKILLS_DIR}"/*/; do
+  skill_path="${skill_path%/}"
+  dest="${AGENTS_SKILLS_DIR}/$(basename "${skill_path}")"
+  if [[ -e "${dest}" && ! -L "${dest}" ]]; then
+    echo "Warning: skipped ${dest}: a real folder shadows this repo's skill. Move it away and re-run." >&2
+    continue
+  fi
+  ln -sfn "${skill_path}" "${dest}"
+done
 if [[ -d "${HOME}/.gemini/antigravity" ]]; then
   ln -sfn "${SKILLS_DIR}" "${HOME}/.gemini/antigravity/skills"
 fi
 
-# 2. Configure Claude Code personal skills (~/.claude/skills/<skill-name>)
-# Keep ~/.claude/skills as a real directory and symlink individual skills to avoid
-# Claude Code's directory-symlink startup validation warning and preserve other skills.
-echo "Configuring Claude Code global skills directory..."
-mkdir -p "${CLAUDE_SKILLS_DIR}"
-
-# Prune dangling symlinks inside ~/.claude/skills that previously pointed into this repo
-for existing in "${CLAUDE_SKILLS_DIR}"/*; do
-  if [[ -L "${existing}" && ! -e "${existing}" ]]; then
-    target="$(readlink "${existing}" || true)"
-    if [[ "${target}" == "${SKILLS_DIR}/"* ]]; then
-      rm -f "${existing}"
-    fi
+# 2. Claude Code: install this repo as the `jorge` plugin (skills become /jorge:<name>)
+# Remove links an older install.sh made in ~/.claude, or every skill would show up twice.
+for existing in "${HOME}/.claude/skills"/* "${HOME}/.claude/agents"/*; do
+  if [[ -L "${existing}" && "$(readlink "${existing}" || true)" == "${SCRIPT_DIR}/"* ]]; then
+    rm -f "${existing}"
   fi
 done
-
-for skill_path in "${SKILLS_DIR}"/*; do
-  if [[ -d "${skill_path}" ]]; then
-    skill_name="$(basename "${skill_path}")"
-    dest="${CLAUDE_SKILLS_DIR}/${skill_name}"
-    # a real folder here is the user's own copy: ln would nest the link inside it and the old copy would win
-    if [[ -e "${dest}" && ! -L "${dest}" ]]; then
-      echo "Warning: skipped ${skill_name}: ${dest} is a real folder that shadows this repo's skill. Move it away and re-run." >&2
-      continue
-    fi
-    ln -sfn "${skill_path}" "${dest}"
+if command -v claude >/dev/null 2>&1; then
+  echo "Installing the jorge plugin for Claude Code..."
+  if claude plugin list 2>/dev/null | grep -q "jorge@jorge-agent-skills"; then
+    claude plugin update jorge@jorge-agent-skills
+  else
+    claude plugin install jorge --marketplace "${SCRIPT_DIR}"
   fi
-done
-
-# 2b. Claude Code subagents (~/.claude/agents/<name>.md), which skills delegate to by name
-AGENTS_DIR="${SCRIPT_DIR}/agents"
-CLAUDE_AGENTS_DIR="${HOME}/.claude/agents"
-if [[ -d "${AGENTS_DIR}" ]]; then
-  echo "Configuring Claude Code subagents..."
-  mkdir -p "${CLAUDE_AGENTS_DIR}"
-  for existing in "${CLAUDE_AGENTS_DIR}"/*; do
-    if [[ -L "${existing}" && ! -e "${existing}" && "$(readlink "${existing}" || true)" == "${AGENTS_DIR}/"* ]]; then
-      rm -f "${existing}"
-    fi
-  done
-  for agent_path in "${AGENTS_DIR}"/*.md; do
-    dest="${CLAUDE_AGENTS_DIR}/$(basename "${agent_path}")"
-    if [[ -e "${dest}" && ! -L "${dest}" ]]; then
-      echo "Warning: skipped ${dest}: a real file shadows this repo's agent. Move it away and re-run." >&2
-    elif [[ -e "${agent_path}" ]]; then
-      ln -sfn "${agent_path}" "${dest}"
-    fi
-  done
+else
+  echo "Warning: claude CLI not found; skipped the Claude Code plugin. Install Claude Code and re-run." >&2
 fi
 
 # 3. Register portable path in Antigravity ~/.gemini/config/skills.json
@@ -122,5 +108,4 @@ EOF
 echo "✓ Global skills configured for Antigravity and Claude Code!"
 echo "Antigravity skills folder: ${CONFIG_DIR}/skills -> ${SKILLS_DIR}"
 echo "Antigravity JSON config:   ${SKILLS_JSON}"
-echo "Claude Code skills folder: ${CLAUDE_SKILLS_DIR}"
-echo "Claude Code agents folder: ${CLAUDE_AGENTS_DIR}"
+echo "Claude Code plugin:        jorge@jorge-agent-skills (skills are /jorge:<name>)"

@@ -4,7 +4,9 @@ Personal engineering skills for AI coding agents: code review, codebase analysis
 
 ## Install
 
-**To use and edit the skills** (live: a `git pull` updates every agent):
+**Claude Code (recommended): the `jorge` plugin.** Skills load as `/jorge:<name>`, so typing `/jorge:` lists all of them.
+
+To use and edit the skills, clone the repo and install the plugin from your clone. Claude Code reads it from that folder, so your edits and a `git pull` take effect at the next session or after `/reload-plugins`:
 
 ```bash
 git clone https://github.com/JorgeFrias/agent-skills.git
@@ -14,23 +16,30 @@ git clone https://github.com/JorgeFrias/agent-skills.git
 cd agent-skills && ./install.sh
 ```
 
-On Windows, in PowerShell: `cd agent-skills; .\install.ps1`. It does the same as `install.sh`. Without Developer Mode (or an elevated shell) it can't make symlinks, so folders become junctions (still live) and agent files become copies (re-run it after `git pull`).
+On Windows, in PowerShell: `cd agent-skills; .\install.ps1`. It still uses the older method for Claude Code: it links each skill into `~/.claude/skills/` and each subagent into `~/.claude/agents/`, so the skills load without the `jorge:` prefix. Without Developer Mode (or an elevated shell) it can't make symlinks, so folders become junctions (still live) and agent files become copies (re-run it after `git pull`).
 
-`install.sh` symlinks each skill into `~/.claude/skills/`, and the `skills/` folder into `~/.agents/skills`, `~/.gemini/config/skills` and `~/.gemini/antigravity/skills`. It also symlinks each subagent in `agents/` into `~/.claude/agents/`. It is safe to re-run and leaves your other skills alone. If a real folder with the same name as one of these skills is already in `~/.claude/skills/`, it skips that skill with a warning, because the old copy would win.
+`install.sh` runs `claude plugin install jorge --marketplace <this folder>` (or `claude plugin update` if it's already installed), and removes links an older version made in `~/.claude/skills/` and `~/.claude/agents/`, so no skill shows up twice. For other agents it links each skill into `~/.agents/skills/` (a real folder, so skills that `npx skills` installs land there, not in this repo), and the `skills/` folder into `~/.gemini/config/skills` and `~/.gemini/antigravity/skills`. It is safe to re-run.
 
-**To just use them** (installs a copy; pick one, and don't mix it with `install.sh`, or every skill shows up twice):
+To just use them, without a clone:
+
+```bash
+claude plugin install jorge --marketplace JorgeFrias/agent-skills
+```
+
+Update with `claude plugin update jorge@jorge-agent-skills`.
+
+**Other agents** (installs a copy; pick one, and don't mix it with the plugin, or every skill shows up twice):
 
 | Tool | Command | Update with |
 | :--- | :--- | :--- |
-| Claude Code plugin | `claude plugin install jorge --marketplace JorgeFrias/agent-skills` | `claude plugin update jorge@jorge-agent-skills` |
 | [`npx skills`](https://github.com/vercel-labs/skills) (any agent) | `npx skills add JorgeFrias/agent-skills -g` | `npx skills update` |
 | [GitHub CLI](https://cli.github.com/manual/gh_skill_install) (any agent) | `gh skill install JorgeFrias/agent-skills --all --scope user --agent claude-code` | `gh skill update` |
 
-The repo is private: you need read access, and git or `gh` signed in to GitHub. The Claude Code plugin prefixes skill names, so `/code-review` becomes `/jorge:code-review`.
+The repo is private: you need read access, and git or `gh` signed in to GitHub.
 
 ## Skills
 
-Names follow `<domain>-<category>[-<specialization>]`, so typing `/code`, `/code-analysis` or `/git` in chat narrows the list.
+Names follow `<domain>-<category>[-<specialization>]`, so with the plugin, typing `/jorge:code`, `/jorge:code-analysis` or `/jorge:git` in chat narrows the list.
 
 | Skill | What it does |
 | :--- | :--- |
@@ -50,10 +59,18 @@ Names follow `<domain>-<category>[-<specialization>]`, so typing `/code`, `/code
 - **`code-analysis-security`**: semgrep, osv-scanner, gitleaks and trivy. Its `--check` step lists what's missing with the install command (`brew` on macOS and Linux, `scoop` or `pip` on Windows).
 - **`ticket-create-findings`**: a `.vuln-tickets.yml` in the target repo, plus the Atlassian or Trello connector, or `gh auth login` for GitHub Issues.
 
-## Updating
+## How Each Agent Loads the Skills
 
-- **Cloned:** `git pull`. Re-run `./install.sh` (or `.\install.ps1`) only after a skill folder is added, renamed or removed.
-- **Installed a copy:** use the update command from the install table.
+How a change reaches each agent depends on how it was installed:
+
+| Agent | Where it reads skills from | After you edit a skill | After you add, rename or remove a skill |
+| :--- | :--- | :--- | :--- |
+| Claude Code (plugin from a clone) | Your clone, as the `jorge` plugin (`/jorge:<name>`) | `/reload-plugins` or a new session | Same |
+| Antigravity | `~/.gemini/config/skills` and `~/.gemini/antigravity/skills`, links to the whole `skills/` folder | Nothing | Nothing |
+| Codex, Cursor and others that read `~/.agents/skills` | One link per skill in `~/.agents/skills/` | Nothing | Re-run `./install.sh` |
+| Plugin from GitHub, `npx skills`, `gh skill` | A copy | Push, then that tool's update command | Same |
+
+`~/.agents/skills/` is a real folder, not a link to this repo, so skills that `npx skills` installs land there and not in your clone. After a `git pull`, follow the same table.
 
 ## Adding a Skill
 
