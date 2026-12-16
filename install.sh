@@ -15,32 +15,36 @@ SKILLS_JSON="${CONFIG_DIR}/skills.json"
 
 mkdir -p "${CONFIG_DIR}"
 
-# 1. Create Antigravity & open-standard global discovery symlinks
+# 1. Link each skill into the global discovery folders of Antigravity and other agents.
+# Each folder is a real folder with one link per skill: tools like `npx skills` install into
+# these folders, and a link to the whole skills/ folder would put their skills inside this repo.
+link_skills_into() {
+  local dir="$1" existing skill_path dest
+  if [[ -L "${dir}" ]]; then
+    rm -f "${dir}"
+  fi
+  mkdir -p "${dir}"
+  for existing in "${dir}"/*; do
+    if [[ -L "${existing}" && ! -e "${existing}" && "$(readlink "${existing}" || true)" == "${SKILLS_DIR}/"* ]]; then
+      rm -f "${existing}"
+    fi
+  done
+  for skill_path in "${SKILLS_DIR}"/*/; do
+    skill_path="${skill_path%/}"
+    dest="${dir}/$(basename "${skill_path}")"
+    if [[ -e "${dest}" && ! -L "${dest}" ]]; then
+      echo "Warning: skipped ${dest}: a real folder shadows this repo's skill. Move it away and re-run." >&2
+      continue
+    fi
+    ln -sfn "${skill_path}" "${dest}"
+  done
+}
+
 echo "Configuring Antigravity & global discovery directories..."
-ln -sfn "${SKILLS_DIR}" "${CONFIG_DIR}/skills"
-# ~/.agents/skills is a real folder with one link per skill: tools like `npx skills` install
-# into it, and a link to the whole folder would put their skills inside this repo.
-AGENTS_SKILLS_DIR="${HOME}/.agents/skills"
-if [[ -L "${AGENTS_SKILLS_DIR}" ]]; then
-  rm -f "${AGENTS_SKILLS_DIR}"
-fi
-mkdir -p "${AGENTS_SKILLS_DIR}"
-for existing in "${AGENTS_SKILLS_DIR}"/*; do
-  if [[ -L "${existing}" && ! -e "${existing}" && "$(readlink "${existing}" || true)" == "${SKILLS_DIR}/"* ]]; then
-    rm -f "${existing}"
-  fi
-done
-for skill_path in "${SKILLS_DIR}"/*/; do
-  skill_path="${skill_path%/}"
-  dest="${AGENTS_SKILLS_DIR}/$(basename "${skill_path}")"
-  if [[ -e "${dest}" && ! -L "${dest}" ]]; then
-    echo "Warning: skipped ${dest}: a real folder shadows this repo's skill. Move it away and re-run." >&2
-    continue
-  fi
-  ln -sfn "${skill_path}" "${dest}"
-done
+link_skills_into "${CONFIG_DIR}/skills"
+link_skills_into "${HOME}/.agents/skills"
 if [[ -d "${HOME}/.gemini/antigravity" ]]; then
-  ln -sfn "${SKILLS_DIR}" "${HOME}/.gemini/antigravity/skills"
+  link_skills_into "${HOME}/.gemini/antigravity/skills"
 fi
 
 # 2. Claude Code: install this repo as the `jorge` plugin (skills become /jorge:<name>)

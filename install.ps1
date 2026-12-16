@@ -53,21 +53,24 @@ function Remove-RepoLinks($Dir) {
 
 New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 
-# 1. Antigravity: links to the whole skills folder
-Write-Host 'Configuring Antigravity & global discovery directories...'
-New-DirLink (Join-Path $ConfigDir 'skills') $SkillsDir
-$antigravity = Join-Path $HOME '.gemini\antigravity'
-if (Test-Path $antigravity -PathType Container) { New-DirLink (Join-Path $antigravity 'skills') $SkillsDir }
-
-# ~/.agents/skills is a real folder with one link per skill: tools like `npx skills` install
-# into it, and a link to the whole folder would put their skills inside this repo.
-$agentsLink = Get-Link $AgentsSkillsDir
-if (Test-IsLink $agentsLink) { Remove-Link $agentsLink }
-New-Item -ItemType Directory -Force -Path $AgentsSkillsDir | Out-Null
-Remove-RepoLinks $AgentsSkillsDir
-Get-ChildItem -LiteralPath $SkillsDir -Directory | ForEach-Object {
-    New-DirLink (Join-Path $AgentsSkillsDir $_.Name) $_.FullName
+# 1. Link each skill into the global discovery folders of Antigravity and other agents.
+# Each folder is a real folder with one link per skill: tools like `npx skills` install into
+# these folders, and a link to the whole skills folder would put their skills inside this repo.
+function Set-SkillLinks($Dir) {
+    $dirLink = Get-Link $Dir
+    if (Test-IsLink $dirLink) { Remove-Link $dirLink }
+    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
+    Remove-RepoLinks $Dir
+    Get-ChildItem -LiteralPath $SkillsDir -Directory | ForEach-Object {
+        New-DirLink (Join-Path $Dir $_.Name) $_.FullName
+    }
 }
+
+Write-Host 'Configuring Antigravity & global discovery directories...'
+Set-SkillLinks (Join-Path $ConfigDir 'skills')
+Set-SkillLinks $AgentsSkillsDir
+$antigravity = Join-Path $HOME '.gemini\antigravity'
+if (Test-Path $antigravity -PathType Container) { Set-SkillLinks (Join-Path $antigravity 'skills') }
 
 # 2. Claude Code: install this repo as the `jorge` plugin (skills become /jorge:<name>)
 # Remove what an older install.ps1 put in ~/.claude, or every skill would show up twice.
