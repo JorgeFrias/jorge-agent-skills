@@ -1,6 +1,6 @@
 ---
 name: product-team
-description: Deliver a whole feature end to end with a virtual startup product team. A product manager agent orchestrates a solutions architect, a UI/UX and copy designer, implementers, specialist reviewers (SRP/DRY, structure, test coverage) and a validation runner, each a subagent on a model sized to its job. Agents decide routine calls themselves, log notable ones, and escalate to the owner only for user-facing or product-direction decisions. Use when the user wants to build, add or ship a feature, says "plan and build", "single shot", "full lifecycle", or asks for a product team.
+description: Build a whole feature end to end with a virtual product team. A PM agent orchestrates architect, UI/UX and copy, implementer, reviewer and test-runner subagents, and escalates only user-facing or product-direction calls to the owner. Use for "plan and build", "full lifecycle" or "product team" requests; not for small fixes.
 ---
 
 # Product Team
@@ -35,7 +35,7 @@ Specialist reviewers reuse the skills in this repository when they are installed
 - `code-refactor-srp-dry` — monolithic functions, complexity, duplication.
 - `code-analysis-structure` — does the new code land in the right feature folder.
 - `code-analysis-test-coverage` — untested branches and failure modes in the new code.
-- `code-review-branch` — a senior review of the whole branch against `main`.
+- `code-review` — a senior review of the whole branch against `main`.
 - `design-taste-frontend` / `apple-design` — when the UI surface is a web page or an Apple-platform app.
 
 If a skill is missing, the reviewer does the same check by reading the code, and says so in its report.
@@ -93,7 +93,7 @@ The PM holds all reports and integrates them. Never forward one agent's full out
 ### 1. Product definition (PM)
 
 1. Read the request and the codebase it touches. If the request is vague, interview the owner the way `plan-grill-me` does, but only on what you cannot answer yourself.
-2. Write the **product brief** to `docs/features/<feature-slug>/brief.md` (or the project's existing docs location):
+2. Write the **product brief** to `brief.md` in the feature folder: the project's docs location if it has one (`docs/features/<feature-slug>/`), otherwise `.product-team/<feature-slug>/` with a `.gitignore` containing `*` so the repo's own `.gitignore` stays untouched:
    - Problem and who has it.
    - User stories: *As a … I want … so that …*, each with acceptance criteria.
    - Value of each story and its priority (must / should / could).
@@ -110,7 +110,7 @@ Brief both from the approved product brief.
 
 Both surface owner-level decisions instead of picking. The PM checks both against the stories, resolves conflicts between them (the architect and designer may disagree; the PM decides unless it is owner-level), and asks any owner questions in one batch.
 
-Save to `docs/features/<feature-slug>/plan.md` and `ux.md`.
+Save to `plan.md` and `ux.md` in the feature folder.
 
 ### 3. Build (Architect orchestrates)
 
@@ -123,17 +123,21 @@ Save to `docs/features/<feature-slug>/plan.md` and `ux.md`.
 ### 4. Validate (PM)
 
 1. Brief the validation runner: run the full test suite, the build, linters, and — when the project can be run — launch it and exercise each acceptance criterion. Report pass/fail per criterion with the failing log lines only.
+   **Delegate it cheaply.** If your agent has a subagent named `product-team-validator` (possibly prefixed with a plugin name, such as `jorge:product-team-validator`), hand it the commands and the acceptance criteria, and use its report as is; don't re-run its commands to check it. It runs on a small model and keeps the logs out of your context. Otherwise brief a subagent on the smallest model available with [roles/validator.md](roles/validator.md).
 2. If the feature has UI, the Designer checks the running result against `ux.md` (screenshots where the platform allows).
 3. The PM checks every story's acceptance criteria. Anything failing goes back to step 3 for that slice, counting toward the same 3-round cap.
 
 ### 5. Sign-off (PM)
 
-**Owner gate 2:** present to the owner:
+**Owner gate 2:** report to the owner in this order:
 
-- What was built, story by story, with pass/fail.
-- How to try it (command, URL, screen).
-- The **decision log** (`docs/features/<feature-slug>/decisions.md`): every notable decision, the owner-level ones and their answers, a count of routine ones.
-- Anything left open, cut, or deferred, with why.
+1. **Outcome:** what was built, in one or two sentences with numbers ("4/5 stories pass; 1 cut").
+2. **Scope:** each story with pass/fail, how to try it (command, URL, screen), and every check that was skipped or could not run.
+3. **Findings:** anything still failing or open, most severe first, on the critical / high / medium / low scale.
+4. **Next step:** the decisions left to the owner (cut, defer, commit, push).
+5. **Limits:** what was not verified, in one line.
+
+Point to the **decision log** (`decisions.md`): every notable decision, the owner-level ones and their answers, and a count of routine ones.
 
 Do not commit, push or open a PR unless the owner asks.
 
@@ -146,3 +150,22 @@ Do not commit, push or open a PR unless the owner asks.
 - Prefer reusing what the codebase already has over new abstractions; tell the Architect so in its brief.
 - If any agent reports `needs-owner`, collect it; do not let it stall other independent work.
 - If the whole run blows past its scope (the stories changed, the plan doubled), stop and go back to owner gate 1 with a revised brief.
+
+---
+
+## Error recovery
+
+| Failure | Fix |
+|---|---|
+| No subagent tool in this agent | Run each role as a separate, clearly labelled pass yourself, reading its role file first. Keep the same briefs, reports and gates. |
+| A role file under `roles/` can't be read | Use the absolute path of this skill's folder. If it is still missing, stop and tell the owner the skill is incomplete; don't brief the role from memory. |
+| A subagent's report has no `STATUS:` line or skips the `RETURN` shape | Send it back once with the exact shape. If it fails again, treat the slice as `blocked`. |
+| A subagent claims `done` without command output | Treat it as not done. Ask for the command and its output, or hand it to the validation runner. |
+| The `product-team-validator` subagent is missing or fails | Brief a subagent on the smallest model available with `roles/validator.md`, or run the checks yourself. |
+| A slice still fails after 3 review rounds | Stop the loop. Report to the owner what is unresolved and why, and offer to cut, defer or re-plan it. |
+| The project has no test command or can't be run | Say so in the sign-off Scope; mark affected criteria `not verifiable`. Never call them passed. |
+| A reviewer skill (`code-review`, `code-refactor-srp-dry`, …) isn't installed | The reviewer does the same check by reading the code and says so in its report. |
+| Context was compacted mid-run | Resume from `brief.md`, `plan.md` and `decisions.md`; check what is already built before re-dispatching anything. |
+| The owner rejects the brief or doesn't answer an owner question | Don't build past that decision. Revise the brief, or keep going only on work that doesn't depend on it. |
+
+Never weaken or delete tests to get green, never commit or push without the owner asking, and never let a subagent review its own work.
