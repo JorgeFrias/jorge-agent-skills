@@ -51,6 +51,7 @@ Names follow `<domain>-<category>[-<specialization>]`, so with the plugin, typin
 | `ticket-create-findings` | Files tickets for security findings in Jira, Trello or GitHub Issues, skipping any that already have one. |
 | `git-commit-message` | Writes a Conventional Commit message from the staged diff. |
 | `skill-review` | Reviews skills in any repo against this repo's rulebook (shape, steps, error recovery, tests, portability, report format), asks which rule groups apply there (say, Claude Code only), and fixes those. |
+| `product-team` | Delivers a whole feature with a virtual product team: a PM agent orchestrates an architect, UI/UX and copy designer, implementers, reviewers and a test runner, and asks you only about user-facing or product-direction calls. |
 | `plan-grill-me` | Interviews you about a task, one decision at a time, until the plan is clear. |
 
 ### Requirements
