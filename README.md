@@ -16,7 +16,7 @@ git clone https://github.com/JorgeFrias/agent-skills.git
 cd agent-skills && ./install.sh
 ```
 
-On Windows, in PowerShell: `cd agent-skills; .\install.ps1`. It still uses the older method for Claude Code: it links each skill into `~/.claude/skills/` and each subagent into `~/.claude/agents/`, so the skills load without the `jorge:` prefix. Without Developer Mode (or an elevated shell) it can't make symlinks, so folders become junctions (still live) and agent files become copies (re-run it after `git pull`).
+On Windows, in PowerShell: `cd agent-skills; .\install.ps1`. It does the same as `install.sh`. Without Developer Mode (or an elevated shell) it can't make symlinks, so the folder links become junctions (still live).
 
 `install.sh` runs `claude plugin install jorge --marketplace <this folder>` (or `claude plugin update` if it's already installed), and removes links an older version made in `~/.claude/skills/` and `~/.claude/agents/`, so no skill shows up twice. For other agents it links each skill into `~/.agents/skills/` (a real folder, so skills that `npx skills` installs land there, not in this repo), and the `skills/` folder into `~/.gemini/config/skills` and `~/.gemini/antigravity/skills`. It is safe to re-run.
 
@@ -67,7 +67,7 @@ How a change reaches each agent depends on how it was installed:
 | :--- | :--- | :--- | :--- |
 | Claude Code (plugin from a clone) | Your clone, as the `jorge` plugin (`/jorge:<name>`) | `/reload-plugins` or a new session | Same |
 | Antigravity | `~/.gemini/config/skills` and `~/.gemini/antigravity/skills`, links to the whole `skills/` folder | Nothing | Nothing |
-| Codex, Cursor and others that read `~/.agents/skills` | One link per skill in `~/.agents/skills/` | Nothing | Re-run `./install.sh` |
+| Codex, Cursor and others that read `~/.agents/skills` | One link per skill in `~/.agents/skills/` | Nothing | Re-run `./install.sh` (or `.\install.ps1`) |
 | Plugin from GitHub, `npx skills`, `gh skill` | A copy | Push, then that tool's update command | Same |
 
 `~/.agents/skills/` is a real folder, not a link to this repo, so skills that `npx skills` installs land there and not in your clone. After a `git pull`, follow the same table.

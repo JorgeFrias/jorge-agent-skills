@@ -1,6 +1,6 @@
 # Windows equivalent of install.sh. Run from PowerShell:  .\install.ps1
-# Symlinks need Developer Mode or an elevated shell; without them folders become junctions
-# (still live) and agent files become copies (re-run after git pull).
+# Claude Code gets the repo as the `jorge` plugin. Other agents get links; symlinks need Developer
+# Mode or an elevated shell, and without them folders become junctions (still live).
 $ErrorActionPreference = 'Stop'
 
 $SkillsDir = Join-Path $PSScriptRoot 'skills'
@@ -11,9 +11,9 @@ if (-not (Test-Path $SkillsDir -PathType Container)) {
 
 $ConfigDir = Join-Path $HOME '.gemini\config'
 $SkillsJson = Join-Path $ConfigDir 'skills.json'
-$ClaudeSkillsDir = Join-Path $HOME '.claude\skills'
+$AgentsSkillsDir = Join-Path $HOME '.agents\skills'
 $ClaudeAgentsDir = Join-Path $HOME '.claude\agents'
-$CopiesManifest = Join-Path $ClaudeAgentsDir '.agent-skills-copies'  # agent files this script copied, safe to overwrite
+$CopiesManifest = Join-Path $ClaudeAgentsDir '.agent-skills-copies'  # agent files an older version copied
 
 function Get-Link($Path) {
     # Works for dangling links too, which Test-Path reports as missing.
@@ -43,59 +43,52 @@ function New-DirLink($Dest, $Source) {
     catch { New-Item -ItemType Junction -Path $Dest -Target $Source | Out-Null }
 }
 
-function New-FileLink($Dest, $Source, [ref]$Copied) {
-    $existing = Get-Link $Dest
-    $name = Split-Path $Dest -Leaf
-    if ($existing -and -not (Test-IsLink $existing) -and $name -notin $Copied.Value) {
-        Write-Warning "skipped ${Dest}: a real file shadows this repo's agent. Move it away and re-run."
-        return
-    }
-    if ($existing) { Remove-Link $existing }
-    try {
-        New-Item -ItemType SymbolicLink -Path $Dest -Target $Source | Out-Null
-        $Copied.Value = @($Copied.Value | Where-Object { $_ -ne $name })
-    }
-    catch {
-        Copy-Item -LiteralPath $Source -Destination $Dest
-        $Copied.Value = @($Copied.Value | Where-Object { $_ -ne $name }) + $name
-        Write-Warning "copied $name (no symlink rights; enable Developer Mode for live links). Re-run after git pull."
-    }
-}
-
-function Remove-DanglingLinks($Dir, $RepoDir) {
+function Remove-RepoLinks($Dir) {
+    # Links an older install made into this repo; links to anything else are left alone.
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { return }
     Get-ChildItem -LiteralPath $Dir -Force | Where-Object {
-        (Test-IsLink $_) -and -not (Test-Path -LiteralPath $_.FullName) -and
-        "$(Get-LinkTarget $_)".StartsWith("$RepoDir$([IO.Path]::DirectorySeparatorChar)")
+        (Test-IsLink $_) -and "$(Get-LinkTarget $_)".StartsWith("$PSScriptRoot$([IO.Path]::DirectorySeparatorChar)", [StringComparison]::OrdinalIgnoreCase)
     } | ForEach-Object { Remove-Link $_ }
 }
 
-New-Item -ItemType Directory -Force -Path $ConfigDir, (Join-Path $HOME '.agents'), $ClaudeSkillsDir | Out-Null
+New-Item -ItemType Directory -Force -Path $ConfigDir | Out-Null
 
-# 1. Antigravity & open-standard global discovery links
+# 1. Antigravity: links to the whole skills folder
 Write-Host 'Configuring Antigravity & global discovery directories...'
 New-DirLink (Join-Path $ConfigDir 'skills') $SkillsDir
-New-DirLink (Join-Path $HOME '.agents\skills') $SkillsDir
 $antigravity = Join-Path $HOME '.gemini\antigravity'
 if (Test-Path $antigravity -PathType Container) { New-DirLink (Join-Path $antigravity 'skills') $SkillsDir }
 
-# 2. Claude Code personal skills: one link per skill, so ~/.claude/skills stays a real folder
-Write-Host 'Configuring Claude Code global skills directory...'
-Remove-DanglingLinks $ClaudeSkillsDir $SkillsDir
+# ~/.agents/skills is a real folder with one link per skill: tools like `npx skills` install
+# into it, and a link to the whole folder would put their skills inside this repo.
+$agentsLink = Get-Link $AgentsSkillsDir
+if (Test-IsLink $agentsLink) { Remove-Link $agentsLink }
+New-Item -ItemType Directory -Force -Path $AgentsSkillsDir | Out-Null
+Remove-RepoLinks $AgentsSkillsDir
 Get-ChildItem -LiteralPath $SkillsDir -Directory | ForEach-Object {
-    New-DirLink (Join-Path $ClaudeSkillsDir $_.Name) $_.FullName
+    New-DirLink (Join-Path $AgentsSkillsDir $_.Name) $_.FullName
 }
 
-# 2b. Claude Code subagents
-if (Test-Path $AgentsDir -PathType Container) {
-    Write-Host 'Configuring Claude Code subagents...'
-    New-Item -ItemType Directory -Force -Path $ClaudeAgentsDir | Out-Null
-    Remove-DanglingLinks $ClaudeAgentsDir $AgentsDir
-    $copied = @(if (Test-Path $CopiesManifest) { Get-Content $CopiesManifest | Where-Object { $_ } })
-    Get-ChildItem -LiteralPath $AgentsDir -Filter '*.md' -File | ForEach-Object {
-        New-FileLink (Join-Path $ClaudeAgentsDir $_.Name) $_.FullName ([ref]$copied)
+# 2. Claude Code: install this repo as the `jorge` plugin (skills become /jorge:<name>)
+# Remove what an older install.ps1 put in ~/.claude, or every skill would show up twice.
+Remove-RepoLinks (Join-Path $HOME '.claude\skills')
+Remove-RepoLinks $ClaudeAgentsDir
+if (Test-Path -LiteralPath $CopiesManifest) {
+    Get-Content -LiteralPath $CopiesManifest | Where-Object { $_ } | ForEach-Object {
+        $copy = Join-Path $ClaudeAgentsDir $_
+        if (Test-Path -LiteralPath $copy) { Remove-Item -LiteralPath $copy }
     }
-    if ($copied.Count) { Set-Content -LiteralPath $CopiesManifest -Value $copied }
-    elseif (Test-Path $CopiesManifest) { Remove-Item -LiteralPath $CopiesManifest }
+    Remove-Item -LiteralPath $CopiesManifest
+}
+if (Get-Command claude -ErrorAction SilentlyContinue) {
+    Write-Host 'Installing the jorge plugin for Claude Code...'
+    if ((claude plugin list 2>$null) -match 'jorge@jorge-agent-skills') {
+        claude plugin update jorge@jorge-agent-skills
+    } else {
+        claude plugin install jorge --marketplace $PSScriptRoot
+    }
+} else {
+    Write-Warning 'claude CLI not found; skipped the Claude Code plugin. Install Claude Code and re-run.'
 }
 
 # 3. Register the portable path in Antigravity's ~/.gemini/config/skills.json
@@ -123,5 +116,5 @@ if (@($data.entries | Where-Object { $_.path -eq $portable }).Count -eq 0) {
 Write-Host 'Global skills configured for Antigravity and Claude Code.'
 Write-Host "Antigravity skills folder: $ConfigDir\skills -> $SkillsDir"
 Write-Host "Antigravity JSON config:   $SkillsJson"
-Write-Host "Claude Code skills folder: $ClaudeSkillsDir"
-Write-Host "Claude Code agents folder: $ClaudeAgentsDir"
+Write-Host "Agent skills folder:       $AgentsSkillsDir"
+Write-Host 'Claude Code plugin:        jorge@jorge-agent-skills (skills are /jorge:<name>)'

@@ -49,11 +49,17 @@ jobs:
             if ($LASTEXITCODE) { exit 1 }
             Pop-Location
           }
-      - name: install.ps1 runs and re-runs cleanly
+      - name: install.ps1 runs, re-runs cleanly and migrates an old install
         run: |
+          # an old install: ~/.agents/skills linked to the repo, a skill linked into ~/.claude/skills
+          New-Item -ItemType Directory -Force "$HOME/.agents", "$HOME/.claude/skills" | Out-Null
+          New-Item -ItemType Junction -Path "$HOME/.agents/skills" -Target (Join-Path $PWD skills) | Out-Null
+          New-Item -ItemType Junction -Path "$HOME/.claude/skills/code-review" -Target (Join-Path $PWD skills code-review) | Out-Null
           ./install.ps1
           ./install.ps1
-          foreach ($p in "$HOME/.claude/skills/code-review/SKILL.md", "$HOME/.claude/agents/commit-writer.md", "$HOME/.agents/skills/code-review/SKILL.md") {
+          foreach ($p in "$HOME/.agents/skills/code-review/SKILL.md", "$HOME/.gemini/config/skills/code-review/SKILL.md") {
             if (-not (Test-Path $p)) { Write-Error "missing $p" }
           }
+          if ((Get-Item "$HOME/.agents/skills").LinkType) { Write-Error "~/.agents/skills should be a real folder" }
+          if (Test-Path "$HOME/.claude/skills/code-review") { Write-Error "old ~/.claude/skills link was not removed" }
           Get-Content "$HOME/.gemini/config/skills.json"
