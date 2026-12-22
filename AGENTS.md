@@ -1,5 +1,7 @@
 # Writing Skills in This Repo
 
+Skills here must be **testable, repeatable, platform-agnostic and focused** (mechanical work goes to smaller models, so the main conversation stays short). [README.md](README.md#philosophy) explains why, and [How Skills Are Managed](README.md#how-skills-are-managed) lists the stages from idea to retirement. Follow them when you add, change or remove a skill.
+
 The rules for every skill live in [skills/skill-review/references/skill-rules.md](skills/skill-review/references/skill-rules.md). Read them before adding or changing a skill. The `skill-review` skill applies the same rules to skills in any repository.
 
 What is specific to this repo:
