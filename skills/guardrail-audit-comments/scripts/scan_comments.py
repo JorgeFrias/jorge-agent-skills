@@ -4,17 +4,22 @@
     python3 scan_comments.py --save                    # whole repo: list in .guardrails/, summary here
     python3 scan_comments.py --git-diff --format text  # lines changed since HEAD, plus untracked files
     python3 scan_comments.py --base origin/main        # lines this branch changed
+    python3 scan_comments.py --review                  # also every other comment, with its code, for a model to judge
 
 Reads Python, JavaScript, TypeScript, Go, Rust, Java, C# and Swift. API docs (`/** */`, `///`, Go declarations) and
 license headers don't count as long blocks; generated files are listed as skipped.
+
+--review writes .guardrails/review/batch-NNN.md: the comments no keyword catches, and the long blocks, each with the
+lines around it. Judge them with ../references/comment-rubric.md.
 Exit codes: 0 done, 1 items left with --fail-on-findings, 2 bad input or setup.
 """
+import json
 import re
 from bisect import bisect_right
 from pathlib import Path
 
 from comment_lexer import LANGS, comments_of
-from todo_list import finish, list_files, make_item, matcher, parser, read_text, root_of, run
+from todo_list import ScanError, finish, list_files, make_item, matcher, parser, read_text, root_of, run
 
 TOOL = "scan_comments.py"
 # only at the start of a comment (or after another marker), so prose that mentions a directive isn't one
@@ -38,6 +43,10 @@ GO_DECLARATION = re.compile(r"\s*(?:func|type|var|const|package)\b")
 
 SUPPRESSION_FIX = "Fix the type or lint error it hides, then delete the suppression."
 WORKAROUND_FIX = "Check whether the workaround is still needed. Fix the root cause, then delete the comment."
+REVIEW_RULE = "needs-judgment"
+REVIEW_FIX = "Judge it with references/comment-rubric.md: does the code need fixing instead of explaining?"
+BATCH = 40         # comments per file: what one small-model pass reads carefully
+MAX_SHOWN = 60     # lines per comment
 LONG_FIX = "Check whether this explains a brittle pattern. If so, fix the pattern or enforce the rule in code."
 
 
@@ -73,8 +82,14 @@ def is_documentation(text, block, lang):
     return lang == "go" and bool(GO_DECLARATION.match(text, min(block.end + 1, len(text))))
 
 
-def scan_text(file, text, lang, max_block):
-    """(items, error or None) for one file."""
+def with_context(lines, first, last, context):
+    """The numbered lines around a comment, its own marked with `>`."""
+    start, end = max(1, first - context), min(len(lines), last + context, first + MAX_SHOWN)
+    return "\n".join(f"{'>' if first <= n <= last else ' '} {n:5} {lines[n - 1]}" for n in range(start, end + 1))
+
+
+def scan_text(file, text, lang, max_block, context=None):
+    """(items, error or None) for one file. With `context`, every other comment is listed too, for review."""
     comments, code, error = comments_of(text, lang)
     lines = text.split("\n")
     items = []
@@ -110,10 +125,18 @@ def scan_text(file, text, lang, max_block):
                 and not SUPPRESSION.match(body):
             items.append(make_item(TOOL, file, b.first, "long-comment", "long-comment-block", body, LONG_FIX, "low",
                                    excerpt=f"{length} lines: {plain}", end_line=b.last))
+        elif context is not None and re.search(r"[^\W\d_]", plain) and not body.startswith("#!") \
+                and not SUPPRESSION.match(body) and not is_documentation(text, b, lang):
+            items.append(make_item(TOOL, file, b.first, "unjudged-comment", REVIEW_RULE, body, REVIEW_FIX, "low",
+                                   excerpt=plain, end_line=b.last))
+        else:
+            continue
+        if context is not None:
+            items[-1]["context"] = with_context(lines, b.first, b.last, context)
     return items, error
 
 
-def scan(root, globs, max_block):
+def scan(root, globs, max_block, context=None):
     wanted = matcher(globs or ["**/*"])
     items, count, skipped = [], 0, []
     for file in list_files(root):
@@ -126,7 +149,7 @@ def scan(root, globs, max_block):
             skipped.append({"what": file, "reason": "generated file"})
             continue
         count += 1
-        found, error = scan_text(file, text, lang, max_block)
+        found, error = scan_text(file, text, lang, max_block, context)
         items += found
         if error:
             skipped.append({"what": file, "reason": error})
@@ -134,12 +157,37 @@ def scan(root, globs, max_block):
     return items, count, skipped
 
 
+def write_batches(root):
+    """Split what needs judgment into files small enough for one reviewer each."""
+    items = json.loads((root / ".guardrails/scan_comments.json").read_text(encoding="utf-8"))["items"]
+    items = [i for i in items if i["category"] in ("unjudged-comment", "long-comment")]
+    folder = root / ".guardrails/review"
+    folder.mkdir(exist_ok=True)
+    for old in folder.glob("batch-*.md"):
+        old.unlink()
+    batches = [items[n:n + BATCH] for n in range(0, len(items), BATCH)]
+    for n, batch in enumerate(batches, start=1):
+        text = "\n".join(f"=== {i['id']} {i['file']}:{i['line']}\n{i['context']}\n" for i in batch)
+        (folder / f"batch-{n:03d}.md").write_text(text, encoding="utf-8")
+    print(f"{len(items)} comments to judge in {len(batches)} batches -> .guardrails/review/")
+
+
 def main(argv=None):
     ap = parser(__doc__, diff=True, globs=True)
     ap.add_argument("--max-block", type=int, default=4, help="report comment blocks of this many lines or more (default 4)")
+    ap.add_argument("--review", action="store_true", help="also list every other comment with its code, in batches to judge")
+    ap.add_argument("--context", type=int, default=6, help="code lines shown on each side with --review (default 6)")
     args = ap.parse_args(argv)
+    if args.review:
+        if args.write_baseline:
+            raise ScanError("--write-baseline with --review would accept every comment unread: drop one of them")
+        args.save = True
     root = root_of(args)
-    return finish(args, TOOL, "CMT", root, *scan(root, args.globs, args.max_block))
+    code = finish(args, TOOL, "CMT", root, *scan(root, args.globs, args.max_block, args.context if args.review else None),
+                  covers=lambda rule: args.review or rule != REVIEW_RULE)
+    if args.review and not (args.prune_baseline or args.accept):
+        write_batches(root)
+    return code
 
 
 if __name__ == "__main__":

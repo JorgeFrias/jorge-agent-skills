@@ -51,7 +51,7 @@ Names follow `<domain>-<category>[-<specialization>]`, so with the plugin, typin
 | `ticket-create-findings` | Files tickets for security findings in Jira, Trello or GitHub Issues, skipping any that already have one. |
 | `guardrail-enforce-rule` | Turns a correction into a check that fails (type, lint rule, test, or a regex rule in the repo's `.agent-checks/`) instead of another prose rule, in a sub-task of its own. |
 | `guardrail-prune-markdown` | Audits `AGENTS.md`, `CLAUDE.md` and similar files, turns enforceable rules into checks, and deletes lines once what replaces them passes CI. |
-| `guardrail-audit-comments` | Finds suppressions, workaround excuses and long justifications in comments, fixes their causes in sub-tasks, and adds checks so they don't return. |
+| `guardrail-audit-comments` | Finds comments that excuse bad practices: a script catches suppressions and HACK-style excuses, a small model judges every other comment with its code. Fixes the causes in sub-tasks, and adds checks so they don't return. |
 | `git-commit-message` | Writes a Conventional Commit message from the staged diff. |
 | `skill-review` | Reviews skills in any repo against this repo's rulebook (shape, steps, error recovery, tests, portability, report format), asks which rule groups apply there (say, Claude Code only), and fixes those. |
 | `product-team` | Delivers a whole feature with a virtual product team: a PM agent orchestrates an architect, UI/UX and copy designer, implementers, reviewers and a test runner, and asks you only about user-facing or product-direction calls. |

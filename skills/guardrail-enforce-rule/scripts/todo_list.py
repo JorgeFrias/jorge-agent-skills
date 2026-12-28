@@ -185,16 +185,20 @@ def baseline_entry(tool, item, count, status="pending", **extra):
             "excerpt": item["excerpt"], "count": count, "status": status, **extra}
 
 
-def in_scope(entry, tool, rule=None):
-    return entry["generated_by"] == tool and rule in (None, entry["rule"])
+def every_rule(rule):
+    return True
 
 
-def updated_baseline(entries, tool, items, mode, fingerprint=None, reason=None, rule=None):
+def in_scope(entry, tool, covers):
+    return entry["generated_by"] == tool and covers(entry["rule"])
+
+
+def updated_baseline(entries, tool, items, mode, fingerprint=None, reason=None, covers=every_rule):
     """write: every current item becomes accepted debt. prune: only shrink, so fixed items can't come back.
-    accept: keep one item on purpose, with a reason. Entries of other scanners, and of other rules when `rule` is set,
-    are never touched."""
-    others = [e for e in entries if not in_scope(e, tool, rule)]
-    own = {e["fingerprint"]: e for e in entries if in_scope(e, tool, rule)}
+    accept: keep one item on purpose, with a reason. Entries of other scanners, and of rules this run
+    doesn't cover, are never touched."""
+    others = [e for e in entries if not in_scope(e, tool, covers)]
+    own = {e["fingerprint"]: e for e in entries if in_scope(e, tool, covers)}
     found = Counter(i["fingerprint"] for i in items)
     first = {}
     for i in items:
@@ -301,13 +305,12 @@ def parser(doc, diff=False, globs=False):
     return ap
 
 
-def finish(args, tool, prefix, root, items, files_scanned, skipped):
-    """Baseline, numbering, output. Returns the exit code."""
+def finish(args, tool, prefix, root, items, files_scanned, skipped, covers=every_rule):
+    """Baseline, numbering, output. `covers` says which rules this run looked for. Returns the exit code."""
     base_ref = getattr(args, "base", None)
     by_diff = bool(base_ref or getattr(args, "git_diff", False))
     partial = by_diff or bool(getattr(args, "globs", None))
     path = root / args.baseline
-    rule = getattr(args, "rule", None)
     if args.save and args.format != "json":
         raise ScanError("--save always writes JSON: drop --format, or drop --save to print that format")
     entries = load_baseline(path)
@@ -317,9 +320,9 @@ def finish(args, tool, prefix, root, items, files_scanned, skipped):
             raise ScanError("baseline changes need a full scan: drop --git-diff, --base and --glob")
         if mode == "accept" and not (args.reason or "").strip():
             raise ScanError("--accept needs --reason: say why this item stays")
-        entries = updated_baseline(entries, tool, items, mode, args.accept, args.reason, rule)
+        entries = updated_baseline(entries, tool, items, mode, args.accept, args.reason, covers)
         write_baseline(path, entries)
-        own = [e for e in entries if in_scope(e, tool, rule)]
+        own = [e for e in entries if in_scope(e, tool, covers)]
         print(f"{args.baseline}: {len(own)} entries from {tool}, covering {sum(e['count'] for e in own)} items")
         return 0
 
@@ -330,7 +333,7 @@ def finish(args, tool, prefix, root, items, files_scanned, skipped):
         left = [i for i in left if on_changed_line(i, changed)]
     result = {
         "generated_by": tool, "total": len(left), "files_scanned": files_scanned, "baselined": hidden,
-        "stale_baseline": 0 if partial else sum(in_scope(e, tool, rule) and found[e["fingerprint"]] < e["count"]
+        "stale_baseline": 0 if partial else sum(in_scope(e, tool, covers) and found[e["fingerprint"]] < e["count"]
                                                 for e in entries),
         "skipped": skipped,
         "items": [{"id": f"{prefix}-{n:03d}", **{k: v for k, v in i.items() if k != "end_line"}}

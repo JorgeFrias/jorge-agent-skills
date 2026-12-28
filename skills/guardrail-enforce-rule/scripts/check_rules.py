@@ -104,7 +104,7 @@ def main(argv=None):
         if not rules:
             raise ScanError(f"no rule {args.rule!r} in {args.rules}")
     items, count, skipped = scan(root, rules)
-    return finish(args, TOOL, "CHK", root, items, count, skipped)
+    return finish(args, TOOL, "CHK", root, items, count, skipped, covers=lambda rule: args.rule in (None, rule))
 
 
 if __name__ == "__main__":

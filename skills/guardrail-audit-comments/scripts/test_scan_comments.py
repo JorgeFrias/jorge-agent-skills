@@ -171,6 +171,37 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(saved["total"], 1)
         self.assertEqual((self.root / ".guardrails/.gitignore").read_text(encoding="utf-8"), "*\n")
 
+    def test_review_batches_every_other_comment_with_its_code(self):
+        self.write("a.js", "one\ntwo\nrun(); // callers check this\nfour\n\n// HACK\n\n// ----\n\n// @ts-ignore\n")
+        self.write("b.js", "".join(f"// note {n}\n\n" for n in range(41)))
+        self.write(".guardrails/review/batch-009.md", "left over")
+        code, out = self.run_main("--review", "--context", "1")
+        self.assertIn("42 comments to judge in 2 batches", out)
+        folder = self.root / ".guardrails/review"
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["batch-001.md", "batch-002.md"])
+        first = (folder / "batch-001.md").read_text(encoding="utf-8")
+        self.assertTrue(first.startswith("=== CMT-001 a.js:3\n      2 two\n>     3 run(); // callers check this\n      4 four\n\n==="))
+        self.assertEqual(first.count("=== "), 40)
+
+    def test_long_comments_are_judged_too_and_shown_cut(self):
+        self.write("a.js", "// line\n" * 100)
+        self.run_main("--review")
+        text = (self.root / ".guardrails/review/batch-001.md").read_text(encoding="utf-8")
+        self.assertEqual(text.count("// line"), scan_comments.MAX_SHOWN + 1)
+
+    def test_baseline_with_review(self):
+        self.write("a.js", "// callers check this\nx\n// HACK\n")
+        with self.assertRaisesRegex(ScanError, "unread"):
+            self.run_main("--review", "--write-baseline")
+        self.run_main("--review")
+        saved = json.loads((self.root / ".guardrails/scan_comments.json").read_text(encoding="utf-8"))
+        self.run_main("--review", "--accept", saved["items"][0]["fingerprint"], "--reason", "checked")
+        self.assertIn("0 comments to judge", self.run_main("--review")[1])
+        self.run_main("--prune-baseline")  # a run without --review never looked for it, so it must stay
+        result = json.loads(self.run_main()[1])
+        self.assertEqual((result["total"], result["stale_baseline"]), (1, 0))
+        self.assertIn("0 comments to judge", self.run_main("--review")[1])
+
 
 if __name__ == "__main__":
     unittest.main()
