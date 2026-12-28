@@ -1,0 +1,36 @@
+[
+  {
+    "id": "no-raw-set-timeout-ui",
+    "pattern": "\\bsetTimeout\\s*\\(",
+    "globs": ["src/ui/**/*.{ts,tsx,js,jsx}"],
+    "exclude": ["**/*.{test,spec}.{ts,tsx,js,jsx}"],
+    "message": "A timer in UI code hides an ordering problem. Find what the code is waiting for and react to it: a state change, an event, or a cancellable scheduler helper.",
+    "bad": ["setTimeout(() => setOpen(true), 0);"],
+    "good": ["scheduler.after(100, open);", "clearTimeout(id);"]
+  },
+  {
+    "id": "no-focused-tests",
+    "pattern": "\\b(?:describe|it|test)\\.only\\s*\\(",
+    "globs": ["**/*.{test,spec}.{ts,tsx,js,jsx,mjs,cjs}"],
+    "severity": "high",
+    "message": "`.only` makes the runner skip every other test, so CI passes without running them. Remove `.only`.",
+    "bad": ["it.only('saves', () => {", "describe.only(\"cart\", () => {"],
+    "good": ["it('saves', () => {", "expect(options.only).toBe(true);"]
+  },
+  {
+    "id": "no-ts-ignore",
+    "pattern": "(?://|/\\*)\\s*@ts-(?:ignore|nocheck)\\b",
+    "globs": ["**/*.{ts,tsx,mts,cts}"],
+    "message": "This hides every type error here, including future ones. Fix the type: narrow with a guard, correct the declaration, or add the missing type to the library's .d.ts.",
+    "bad": ["// @ts-ignore", "/* @ts-nocheck */"],
+    "good": ["const user = parseUser(raw);", "// @ts-check"]
+  },
+  {
+    "id": "no-blanket-type-ignore",
+    "pattern": "#\\s*type:\\s*ignore(?!\\[)",
+    "globs": ["**/*.py"],
+    "message": "A bare `type: ignore` hides every type error on the line. Fix the type. If a third-party stub is wrong, name the one error code: `type: ignore[attr-defined]`.",
+    "bad": ["x = load()  # type: ignore"],
+    "good": ["x = load()  # type: ignore[no-untyped-call]", "x: int = load()"]
+  }
+]

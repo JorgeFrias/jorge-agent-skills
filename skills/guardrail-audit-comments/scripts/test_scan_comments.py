@@ -1,0 +1,176 @@
+#!/usr/bin/env python3
+"""Unit tests for scan_comments.py and comment_lexer.py: what counts as a comment, per language, and what is reported."""
+
+import contextlib
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+import scan_comments
+from comment_lexer import comments_of
+from todo_list import ScanError
+
+
+def texts(src, lang):
+    return [src[c.start:c.end] for c in comments_of(src, lang)[0]]
+
+
+def items(src, lang="js", max_block=4):
+    return scan_comments.scan_text("f", src, lang, max_block)[0]
+
+
+def found(src, lang="js", **kw):
+    return [(i["line"], i["category"]) for i in items(src, lang, **kw)]
+
+
+class LexerTest(unittest.TestCase):
+    def test_markers_inside_strings_are_not_comments(self):
+        for lang, src in {
+            "js": "a('https://x.y'); b(\"/* no */\"); c(`//no ${d('// no')} // no`); e = /\\/\\/[/*]/g; // yes",
+            "py": "a = 'x # no'\nb = '''\n# no\n'''  # yes",
+            "go": 'a := `// no\n// no` + "// no" + string(\'"\') // yes',
+            "java": 'var a = """\n  // no "quoted"\n  """; char q = \'"\'; // yes',
+            "cs": 'var a = @"c:\\"; var b = @"say ""// no"""; var c = """// no " no"""; // yes',
+            "swift": 'let a = #"\\" // no"#; let b = """\n// no\n"""; // yes',
+            "rust": 'let a = r#"" // no"#; let c = \'"\'; fn f<\'a>(x: &\'a str) {} // yes',
+        }.items():
+            with self.subTest(lang):
+                self.assertEqual([t.strip("/# ") for t in texts(src, lang)], ["yes"])
+
+    def test_js_braces_inside_template_and_division(self):
+        self.assertEqual(texts("`${ {a: 1}.a } // no`; x = a / b; // yes\ny = c / d", "js"), ["// yes"])
+
+    def test_jsx_url_text_is_not_a_comment(self):
+        self.assertEqual(texts("<p>see http://x.y</p>; {/* yes */}", "js"), ["/* yes */"])
+
+    def test_nested_block_comments_only_where_the_language_has_them(self):
+        src = "/* a /* b */ c */ x"
+        self.assertEqual(texts(src, "rust"), ["/* a /* b */ c */"])
+        self.assertEqual(texts(src, "java"), ["/* a /* b */"])
+
+    def test_unterminated_input_ends_at_eof(self):
+        self.assertEqual(texts("/* open", "js"), ["/* open"])
+        self.assertEqual(texts("`open // no", "js"), [])
+        self.assertEqual(texts("/*/ still open", "js"), ["/*/ still open"])
+
+    def test_python_syntax_error_is_reported_and_keeps_earlier_comments(self):
+        comments, _, error = comments_of("# HACK: x\na = '''open\n", "py")
+        self.assertIn("syntax error", error)
+        self.assertLessEqual(len(comments), 1)
+
+
+class ScanTextTest(unittest.TestCase):
+    def test_trailing_comment(self):
+        self.assertEqual(found("run(); // HACK: wait for layout"), [(1, "justification")])
+
+    def test_block_on_the_last_line_without_newline(self):
+        self.assertEqual(found("x\n// a\n// b\n// c\n// d"), [(2, "long-comment")])
+
+    def test_block_comment_length_and_threshold(self):
+        self.assertEqual(found("/*\n a\n b\n*/\nx"), [(1, "long-comment")])
+        self.assertEqual(found("// a\n// b\n// c\nx"), [])
+        self.assertEqual(found("// a\n// b\nx", max_block=2), [(1, "long-comment")])
+
+    def test_blank_line_or_code_splits_a_block(self):
+        self.assertEqual(found("// a\n// b\n\n// c\n// d"), [])
+        self.assertEqual(found("a // a\nb // b\nc // c\nd // d"), [])
+
+    def test_an_excuse_is_reported_once_at_its_line(self):
+        self.assertEqual(found("// one\n// two\n// HACK\n// for now\n// five"), [(3, "justification")])
+
+    def test_excuse_wrapped_over_two_lines(self):
+        self.assertEqual(found("# we do this because of a\n# bug in the driver\nx = 1\n", "py"), [(1, "justification")])
+
+    def test_ordinary_temp_is_not_a_workaround(self):
+        self.assertEqual(found("// write to a temp file\n\n// temporary directory"), [])
+        self.assertEqual(found("// TEMP\n\n// temporary fix"), [(1, "justification"), (3, "justification")])
+
+    def test_suppressions(self):
+        for lang, src in [("js", "// eslint-disable-next-line no-x"), ("js", "{/* @ts-ignore */}"),
+                          ("py", "import x  # noqa"), ("py", "x = y  # why # type: ignore[a]"),
+                          ("go", "x() //nolint:errcheck"), ("go", "x() // #nosec G112"),
+                          ("rust", "#[allow(dead_code)]"), ("rust", "#![allow(unused)]"),
+                          ("java", '@SuppressWarnings("unchecked")'), ("cs", "#pragma warning disable CS0618"),
+                          ("swift", "// swiftlint:disable force_cast")]:
+            with self.subTest(src):
+                self.assertEqual(found(src, lang), [(1, "suppression")])
+
+    def test_mentions_are_not_suppressions(self):
+        self.assertEqual(found("// we never use eslint-disable here\nx('@ts-ignore')"), [])
+        self.assertEqual(found('let s = "#[allow(x)]"; // see #[allow(x)]', "rust"), [])
+        self.assertEqual(found("#region A\n#region B\n#region C\n#region D", "cs"), [])
+
+    def test_two_directives_on_one_line_are_one_item(self):
+        self.assertEqual(found("x = 1  # type: ignore  # noqa", "py"), [(1, "suppression")])
+
+    def test_docs_and_license_headers_are_not_long_comments(self):
+        four = "// a\n// b\n// c\n// d\n"
+        self.assertEqual(found("/**\n * a\n * b\n */\nx"), [])
+        self.assertEqual(found(four.replace("//", "///"), "rust"), [])
+        self.assertEqual(found("x\n\n" + four + "func F() {}", "go"), [])
+        self.assertEqual(found("#!/bin/x\n# Copyright X\n# a\n# b\n# c\n", "py"), [])
+        self.assertEqual(found("#region License\n// Copyright X\n" + four, "cs"), [])
+        self.assertEqual(found("x\n// the license check\n" + four), [(2, "long-comment")])
+
+
+class CommandTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+
+    def run_main(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = scan_comments.main([str(self.root), *args])
+        return code, out.getvalue()
+
+    def git(self, *args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *args],
+                       cwd=self.root, check=True, capture_output=True)
+
+    def test_sorted_and_generated_or_vendored_files_left_out(self):
+        for name in ("b.js", "a.js", "node_modules/x.js", "c.txt"):
+            self.write(name, "// HACK\n")
+        self.write("gen.go", "// Code generated by x. DO NOT EDIT.\n// HACK\n")
+        result = json.loads(self.run_main()[1])
+        self.assertEqual([(i["id"], i["file"]) for i in result["items"]], [("CMT-001", "a.js"), ("CMT-002", "b.js")])
+        self.assertEqual(result["skipped"], [{"what": "gen.go", "reason": "generated file"}])
+
+    def test_diff_modes_report_only_changed_lines(self):
+        self.write("a.js", "// HACK old\nx\n")
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-qm", "1")
+        self.git("checkout", "-qb", "topic")
+        self.write("a.js", "// HACK old\nx\n// HACK committed\n")
+        self.git("commit", "-qam", "2")
+        self.write("new.js", "// HACK untracked\n")
+
+        def excerpts(*args):
+            return [i["excerpt"] for i in json.loads(self.run_main(*args)[1])["items"]]
+
+        self.assertEqual(excerpts("--git-diff"), ["// HACK untracked"])
+        self.assertEqual(excerpts("--base", "main"), ["// HACK committed", "// HACK untracked"])
+        with self.assertRaisesRegex(ScanError, "fetch-depth"):
+            self.run_main("--base", "nope")
+
+    def test_save_keeps_the_list_out_of_git_and_of_the_next_scan(self):
+        self.write("a.js", "// HACK\n")
+        code, out = self.run_main("--save")
+        self.assertIn("1 items (1 justification)", out)
+        saved = json.loads((self.root / ".guardrails/scan_comments.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved["total"], 1)
+        self.assertEqual((self.root / ".guardrails/.gitignore").read_text(encoding="utf-8"), "*\n")
+
+
+if __name__ == "__main__":
+    unittest.main()
