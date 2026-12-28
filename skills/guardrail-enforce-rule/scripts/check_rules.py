@@ -95,9 +95,15 @@ def scan(root, rules):
 def main(argv=None):
     ap = parser(__doc__)
     ap.add_argument("--rules", default=".agent-checks/rules.json", help="rules file, relative to root")
+    ap.add_argument("--rule", metavar="ID", help="run only this rule; baseline changes then leave other rules alone")
     args = ap.parse_args(argv)
     root = root_of(args)
-    items, count, skipped = scan(root, load_rules(root / args.rules))
+    rules = load_rules(root / args.rules)
+    if args.rule:
+        rules = [r for r in rules if r["id"] == args.rule]
+        if not rules:
+            raise ScanError(f"no rule {args.rule!r} in {args.rules}")
+    items, count, skipped = scan(root, rules)
     return finish(args, TOOL, "CHK", root, items, count, skipped)
 
 

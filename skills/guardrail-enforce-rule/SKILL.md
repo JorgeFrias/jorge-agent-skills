@@ -1,6 +1,6 @@
 ---
 name: guardrail-enforce-rule
-description: Turn a correction or a repeated mistake into a check that fails (type, lint rule, test or regex rule in .agent-checks/) instead of another line in AGENTS.md. Use when the user corrects an approach and wants it to stick, says "never do this again" or "make this a rule", or when another guardrail skill hands over a pattern. The work runs in a sub-task, so the current feature stays clean.
+description: Turn one correction or repeated mistake into a check that fails (type, lint rule, test or regex rule in .agent-checks/) instead of another line in AGENTS.md. Use when the user corrects an approach and wants it to stick, says "never do this again" or "make this a rule", or when another guardrail skill hands over a pattern. For cleaning up a whole rule file, use guardrail-prune-markdown.
 ---
 
 # Enforce a Rule
@@ -38,7 +38,7 @@ Check: could someone who never saw this conversation tell `BAD` from `GOOD`, and
 
 Always hand it over, even when the rule looks small: the point is that the user's conversation and working tree stay on the feature.
 
-Start one subagent with the packet and this skill's path, in its own worktree so its edits never touch the user's working tree (in Claude Code, the `Agent` tool with `isolation: "worktree"`). Tell it to follow Steps 3 and 4, change nothing, and return the proposal. Then go back to the user's feature.
+Start one subagent with the packet and this skill's path, in its own worktree so its edits never touch the user's working tree (in Claude Code, the `Agent` tool with `isolation: "worktree"`). Tell it to follow Steps 3 and 4, commit nothing, and return the proposal (trial edits in its worktree are fine). Then go back to the user's feature.
 
 A subagent can't talk to the user. You carry the discussion: show its proposal, collect the answer, and send that back to the same subagent (or a new one with packet, proposal and answer) for Steps 5 to 8.
 
@@ -66,7 +66,7 @@ Check: name the layer you chose, and for each stronger layer the reason it doesn
 
 Try the check without committing it, and list the existing violations:
 - **Linter rule:** run the linter with only that rule on.
-- **Regex rule:** do Step 5's setup in the worktree, then `python3 .agent-checks/check_rules.py --format text`.
+- **Regex rule:** do Step 5's setup in the worktree, then `python3 .agent-checks/check_rules.py --rule <id> --format text`.
 
 Return this proposal:
 
@@ -113,7 +113,7 @@ Then add the rule to `.agent-checks/rules.json`. [references/rules.starter.json]
 
 **The message** is the part the next agent acts on. Say what the pattern hides and what to do instead. "Don't use X" alone invites a workaround.
 
-If the user chose a baseline: `python3 .agent-checks/check_rules.py --write-baseline`. It accepts everything currently flagged, for every regex rule, so first check that only this rule has open items.
+If the user chose a baseline: `python3 .agent-checks/check_rules.py --rule <id> --write-baseline`. Always pass `--rule`: without it, the command also accepts new violations of every other rule.
 
 ## Step 6: Prove it
 
@@ -142,7 +142,7 @@ If the rule replaces a line in `AGENTS.md` or a similar file, leave that line in
 
 | Command | Does |
 |---|---|
-| `--write-baseline` | Accepts everything flagged now (`pending`: debt to pay off) |
+| `--rule <id> --write-baseline` | Accepts everything that rule flags now (`pending`: debt to pay off). Without `--rule`, every rule |
 | `--prune-baseline` | Removes what has been fixed. Never adds. Run it after every fix |
 | `--accept <fingerprint> --reason "<why>"` | Keeps one item on purpose (`won_t_fix`) |
 
@@ -153,7 +153,8 @@ If the rule replaces a line in `AGENTS.md` or a similar file, leave that line in
 | `python3` isn't found, or opens the Microsoft Store (Windows) | Use `python` or `py -3`. If neither works, ask the user to install Python 3.10 or later. Never guess the output. |
 | `rules.json has N problem(s)` | Each line names the rule and what is wrong. `pattern does not catch its bad example` means the regex is wrong: fix the pattern, never the example. |
 | `skipped: <rule> (its globs match no files)` | The rule checks nothing. Correct the globs; `**/` means any depth. |
-| `not a valid baseline` | Restore it with `git checkout -- .agent-checks/baseline.json`, or resolve the merge conflict. Don't regenerate it: that would accept new violations. |
+| `warning: <folder> is not the repository root` | Run the command again from the repository root. From a subfolder, accepted items show up as new. |
+| `not a valid baseline` | Fix the JSON by hand if you can: it may hold `--accept` reasons that aren't committed. Otherwise copy the broken file aside, then restore the committed one with `git checkout -- .agent-checks/baseline.json`. If it was never committed, ask the user before recreating it. Don't regenerate it to get past the error: that would accept new violations. |
 | The check passes on `BAD` | The rule is not active, or its globs exclude the file. Fix it before going on. Never report an unproven check as done. |
 | The check flags correct code | Narrow the pattern or globs, or move up to layer 4. Don't accept false positives into the baseline. |
 | A finished sub-task's worktree is still there | Its branch is safe. Remove the folder with `git worktree remove <path>`, or give the user that command. Never add the folder to a commit. |

@@ -80,6 +80,8 @@ Check, for each branch:
 - The scanner no longer lists the group's items, and lists nothing new.
 - Lint, types and tests pass. If the code had no test, the sub-task added one before changing it.
 
+Unless the output is only a few lines, hand the lint, type and test runs to one subagent on the smallest model available (in Claude Code, the `Agent` tool with `model: "haiku"`). Give it the branches' worktree paths and the `VERIFY` commands, and tell it to change nothing and return, per branch, pass or fail with only the failing lines. Use its report as is. Judge the diffs yourself.
+
 Removing a comment and leaving the workaround is not a fix. Send it back.
 
 ## Step 5: Stop the pattern from coming back
@@ -104,7 +106,7 @@ For the suppressions themselves, the linter often has the check already: ESLint 
 
 ## Step 6: Record what stays
 
-On a branch that has all the fixes, for the whole repo:
+Do this once the fixes are merged, on a new branch from the updated base branch. Until then, list the items to keep and their reasons in the report as "to record after the merge".
 
 ```bash
 python3 <skill-dir>/scripts/scan_comments.py --accept <fingerprint> --reason "<why it stays>"   # each Keep
@@ -129,9 +131,11 @@ This updates `.agent-checks/baseline.json`, which is meant to be committed, so t
 | `no common commit with '<ref>'` | Fetch it (`git fetch origin <branch>`). In a shallow clone, run `git fetch --unshallow` first. |
 | `only read up to a syntax error` | The file doesn't parse with this Python. Run the scanner with the project's Python, or read that file yourself. |
 | `baseline changes need a full scan` | Drop `--git-diff`, `--base` and `--glob`. A partial scan would forget the files it didn't read. |
-| `not a valid baseline` | Restore it with `git checkout -- .agent-checks/baseline.json`. |
+| `warning: <folder> is not the repository root` | Run the command again from the repository root. From a subfolder, accepted items show up as new. |
+| `not a valid baseline` | Fix the JSON by hand if you can: it may hold `--accept` reasons that aren't committed. Otherwise copy the broken file aside, then restore the committed one with `git checkout -- .agent-checks/baseline.json`. If it was never committed, ask the user before recreating it. |
 | Removing a suppression brings back an error nobody can fix | It is a Keep: use the narrowest suppression (one rule, one line), link the upstream issue, and `--accept` it with the reason. |
 | Tests fail after a fix | The workaround was holding something up, so the root cause was wrong. Go back to it. Never restore the comment and call it done, and never change the test to fit. |
 | A sub-task reports `needs-owner` | Ask the user its question, then continue that sub-task. Let the others run on. |
 | A finished sub-task's worktree is still there | Its branch is safe. Remove the folder with `git worktree remove <path>`, or give the user that command. Never add the folder to a commit. |
+| The small-model subagent is missing or fails, or its report names no commands | Run the lint, type and test commands yourself. |
 | No subagent tool, or worktrees don't work here | Do the groups yourself, one branch at a time, with the same packet as your brief. |

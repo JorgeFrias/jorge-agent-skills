@@ -159,6 +159,8 @@ def on_changed_line(item, changed):
 # ---------- baseline ----------
 
 def load_baseline(path):
+    if path.is_dir():
+        raise ScanError(f"--baseline must be a file, not a folder: {path}")
     if not path.is_file():
         return []
     try:
@@ -183,11 +185,16 @@ def baseline_entry(tool, item, count, status="pending", **extra):
             "excerpt": item["excerpt"], "count": count, "status": status, **extra}
 
 
-def updated_baseline(entries, tool, items, mode, fingerprint=None, reason=None):
+def in_scope(entry, tool, rule=None):
+    return entry["generated_by"] == tool and rule in (None, entry["rule"])
+
+
+def updated_baseline(entries, tool, items, mode, fingerprint=None, reason=None, rule=None):
     """write: every current item becomes accepted debt. prune: only shrink, so fixed items can't come back.
-    accept: keep one item on purpose, with a reason. Other scanners' entries are never touched."""
-    others = [e for e in entries if e["generated_by"] != tool]
-    own = {e["fingerprint"]: e for e in entries if e["generated_by"] == tool}
+    accept: keep one item on purpose, with a reason. Entries of other scanners, and of other rules when `rule` is set,
+    are never touched."""
+    others = [e for e in entries if not in_scope(e, tool, rule)]
+    own = {e["fingerprint"]: e for e in entries if in_scope(e, tool, rule)}
     found = Counter(i["fingerprint"] for i in items)
     first = {}
     for i in items:
@@ -300,6 +307,9 @@ def finish(args, tool, prefix, root, items, files_scanned, skipped):
     by_diff = bool(base_ref or getattr(args, "git_diff", False))
     partial = by_diff or bool(getattr(args, "globs", None))
     path = root / args.baseline
+    rule = getattr(args, "rule", None)
+    if args.save and args.format != "json":
+        raise ScanError("--save always writes JSON: drop --format, or drop --save to print that format")
     entries = load_baseline(path)
     mode = "write" if args.write_baseline else "prune" if args.prune_baseline else "accept" if args.accept else None
     if mode:
@@ -307,9 +317,9 @@ def finish(args, tool, prefix, root, items, files_scanned, skipped):
             raise ScanError("baseline changes need a full scan: drop --git-diff, --base and --glob")
         if mode == "accept" and not (args.reason or "").strip():
             raise ScanError("--accept needs --reason: say why this item stays")
-        entries = updated_baseline(entries, tool, items, mode, args.accept, args.reason)
+        entries = updated_baseline(entries, tool, items, mode, args.accept, args.reason, rule)
         write_baseline(path, entries)
-        own = [e for e in entries if e["generated_by"] == tool]
+        own = [e for e in entries if in_scope(e, tool, rule)]
         print(f"{args.baseline}: {len(own)} entries from {tool}, covering {sum(e['count'] for e in own)} items")
         return 0
 
@@ -320,7 +330,7 @@ def finish(args, tool, prefix, root, items, files_scanned, skipped):
         left = [i for i in left if on_changed_line(i, changed)]
     result = {
         "generated_by": tool, "total": len(left), "files_scanned": files_scanned, "baselined": hidden,
-        "stale_baseline": 0 if partial else sum(e["generated_by"] == tool and found[e["fingerprint"]] < e["count"]
+        "stale_baseline": 0 if partial else sum(in_scope(e, tool, rule) and found[e["fingerprint"]] < e["count"]
                                                 for e in entries),
         "skipped": skipped,
         "items": [{"id": f"{prefix}-{n:03d}", **{k: v for k, v in i.items() if k != "end_line"}}
@@ -354,4 +364,10 @@ def root_of(args):
     root = Path(args.root).resolve()
     if not root.is_dir():
         raise ScanError(f"folder not found: {args.root}")
+    try:
+        inside = git(root, "rev-parse", "--show-prefix").strip()
+    except ScanError:  # not a git repo
+        inside = ""
+    if inside and not (root / ".agent-checks").is_dir():  # a package with its own .agent-checks is a root too
+        print(f"warning: {inside} is not the repository root, so the root's baseline is not used", file=sys.stderr)
     return root

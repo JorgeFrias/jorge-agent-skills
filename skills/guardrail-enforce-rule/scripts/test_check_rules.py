@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for check_rules.py, install_checks.py and the shared todo_list.py: rules, globs, baseline and formats."""
 
+import argparse
 import contextlib
 import io
 import json
@@ -133,6 +134,23 @@ class BaselineTest(RepoTest):
         entries = todo_list.load_baseline(self.root / todo_list.BASELINE)
         self.assertEqual([e["generated_by"] for e in entries], ["check_rules.py", "scan_comments.py"])
 
+    def test_baseline_for_one_rule_leaves_the_others_alone(self):
+        self.rules(RULE, {**RULE, "id": "no-baz", "pattern": "baz", "bad": ["baz"]})
+        self.write("a.ts", "foo()\nbaz\n")
+        self.run_main("--rule", "no-foo", "--write-baseline")
+        self.assertEqual([i["rule"] for i in self.items()], ["no-baz"])
+        self.run_main("--rule", "no-baz", "--write-baseline")
+        self.assertEqual(self.items(), [])
+        self.write("a.ts", "")
+        self.run_main("--rule", "no-foo", "--prune-baseline")
+        self.assertEqual([e["rule"] for e in todo_list.load_baseline(self.root / todo_list.BASELINE)], ["no-baz"])
+        with self.assertRaisesRegex(ScanError, "no rule 'nope'"):
+            self.run_main("--rule", "nope")
+
+    def test_baseline_that_is_a_folder(self):
+        with self.assertRaisesRegex(ScanError, "must be a file"):
+            self.run_main("--baseline", ".agent-checks", "--write-baseline")
+
     def test_broken_baseline(self):
         for text in ("{", "[]", '{"entries": [{"fingerprint": "x"}]}'):
             self.write(todo_list.BASELINE, text)
@@ -166,6 +184,26 @@ class SharedTest(RepoTest):
         self.write("out/a.ts", "")
         self.write("b c.ts", "")
         self.assertEqual(todo_list.list_files(self.root), [".gitignore", "b c.ts"])
+
+    def test_save_refuses_another_format(self):
+        self.rules(RULE)
+        with self.assertRaisesRegex(ScanError, "always writes JSON"):
+            self.run_main("--save", "--format", "md")
+
+    def test_warns_below_the_repository_root(self):
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        self.write("pkg/a.ts", "")
+
+        def warning(folder):
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err):
+                todo_list.root_of(argparse.Namespace(root=str(folder)))
+            return err.getvalue()
+
+        self.assertEqual(warning(self.root), "")
+        self.assertIn("pkg/ is not the repository root", warning(self.root / "pkg"))
+        self.write("pkg/.agent-checks/rules.json", "[]")
+        self.assertEqual(warning(self.root / "pkg"), "")
 
     def test_formats(self):
         self.rules(RULE)

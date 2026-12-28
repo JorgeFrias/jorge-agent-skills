@@ -1,6 +1,6 @@
 ---
 name: guardrail-prune-markdown
-description: Shrink AGENTS.md, CLAUDE.md, .cursor/rules and similar agent rule files. A script lists rules a check could enforce, missing paths, repeated rules and bloat; you triage them, the user approves, and each item goes to its own sub-task that fixes the cause before the line is deleted. Use for "clean up my AGENTS.md" or "turn these rules into checks".
+description: Shrink AGENTS.md, CLAUDE.md, .cursor/rules and similar agent rule files. A script lists rules a check could enforce, missing paths, repeated rules and bloat; you triage them, the user approves, and each item goes to its own sub-task that fixes the cause before the line is deleted. Use for "clean up my AGENTS.md" or "audit our rule files". For one new correction, use guardrail-enforce-rule.
 ---
 
 # Prune Markdown Rules
@@ -45,10 +45,10 @@ When two rules contradict each other, don't choose. Ask the user which one is ri
 
 ## Step 3: Get the table approved
 
-Show this and wait:
+Show this, most severe first, and wait. Start from the scanner's severity; raise it to `high` when breaking the rule can cause a bug or a security hole:
 
-| ID | Line | Rule (short) | Bucket | Proposed action | Cluster |
-|---|---|---|---|---|---|
+| ID | Severity | Line | Rule (short) | Bucket | Proposed action | Cluster |
+|---|---|---|---|---|---|---|
 
 Group items with the same cause into one cluster; each cluster becomes one sub-task and one pull request. Say how many sub-tasks that makes, and ask which to run, and whether they may push branches and open pull requests.
 
@@ -92,7 +92,7 @@ To stop the scan from listing rules you keep, record them with the reason: `--ac
 
 1. **Outcome:** lines before and after, and how many rules are now checks ("212 to 140 lines; 6 rules became checks").
 2. **Scope:** files read, items per bucket, and every check that was skipped or didn't run.
-3. **Per cluster:** what replaced the line, the branch or pull request, and the CI state. Problems still open, most severe first.
+3. **Per cluster:** what replaced the line, the branch or pull request, and the CI state. Problems still open, most severe first: severity, `path:line`, why it matters, the fix.
 4. **Next step:** pull requests to review, lines waiting for CI, contradictions to settle.
 5. **Limits:** what wasn't verified.
 
@@ -104,7 +104,8 @@ To stop the scan from listing rules you keep, record them with the reason: `--ac
 | `no agent rule files found` | Check that you are in the repository root. Rule files ignored by git aren't read. Pass others with `--glob`. |
 | A `stale-reference` is an example, or a file created at build time | A false positive. Keep the line and record it with `--accept`. |
 | A `duplicate` pair says different things | Neither is a duplicate. Put both in Judgment, or in their own buckets. |
-| `not a valid baseline` | Restore it with `git checkout -- .agent-checks/baseline.json`. |
+| `warning: <folder> is not the repository root` | Run the command again from the repository root. From a subfolder, accepted items show up as new. |
+| `not a valid baseline` | Fix the JSON by hand if you can: it may hold `--accept` reasons that aren't committed. Otherwise copy the broken file aside, then restore the committed one with `git checkout -- .agent-checks/baseline.json`. If it was never committed, ask the user before recreating it. |
 | A sub-task reports `needs-owner` | Ask the user its question, then continue that sub-task. Let the others run on. |
 | A sub-task's check can't be made to fail on `BAD` | The rule isn't enforced. Keep the Markdown line and move the item to Judgment, or try another layer. |
 | A finished sub-task's worktree is still there | Its branch is safe. Remove the folder with `git worktree remove <path>`, or give the user that command. Never add the folder to a commit. |
