@@ -28,11 +28,13 @@ It prints a summary and writes to `.guardrails/`, which ignores itself in git: t
 | `suppression` | `eslint-disable`, `@ts-ignore`, `# type: ignore`, `# noqa`, `#[allow(`, `@SuppressWarnings`, `//nolint` and similar | medium |
 | `justification` | HACK, FIXME, workaround, "for now", "unfortunately", "because of a bug" and similar | medium |
 | `unjudged-comment` | Every other comment. No keyword gives it away, so Step 2 judges it | set in Step 3 |
+| `pragma-without-reason` | `keep-comment` without a reason | medium |
+| `new-pragma` | `keep-comment: <reason>` on a line the branch changed. Show each one to the user | low |
 | `long-comment` | 4 or more comment lines in a row (`--max-block`). Also judged in Step 2 | low |
 
 API docs (`/** */`, `///`, docstrings) and license headers are only searched for the keywords.
 
-Check: the summary's `skipped` count. Files with a syntax error are only partly read; name them in the report.
+Check: the summary's `skipped` count. It includes the comments that existing `keep-comment` pragmas leave out; give their number in the report. Files with a syntax error are only partly read; name them in the report.
 
 **A whole repo can hold thousands of comments.** Over 10 batches, tell the user the number and agree on a first part: a folder (`--glob "src/ui/**"`), or only suppressions and justifications (`--save` instead of `--review`, then skip Step 2).
 
@@ -88,7 +90,7 @@ ROOT CAUSE: <what you found, and how sure you are>
 OUTCOME: fix | correct | delete | check | keep. If the code says otherwise, stop and report why.
 VERIFY: <the repo's lint, type-check and test commands>
 APPROVED: <what the user agreed to, including push and pull request: yes or no>
-LIMITS: only these items. If the fix changes a public signature or return value, stop with needs-owner. No new suppression, no reworded excuse. Don't edit .agent-checks/baseline.json.
+LIMITS: only these items. If the fix changes a public signature or return value, stop with needs-owner. No new suppression, no reworded excuse, no `keep-comment`: propose one in your report instead. Don't edit .agent-checks/baseline.json.
 RETURN: STATUS done | blocked | needs-owner; branch; root cause as fixed; before and after snippet; commands run and their result
 ```
 
@@ -127,14 +129,25 @@ For the suppressions themselves, the linter often has the check already: ESLint 
 
 ## Step 7: Record what stays
 
-Do this once the fixes are merged, on a new branch from the updated base branch. Until then, list the items to keep and their reasons in the report as "to record after the merge".
+**One comment to keep: a pragma in the code.** Add `keep-comment: <reason>` to the comment, in the language's own comment syntax. It leaves out that comment and any suppression on the same lines:
 
-```bash
-python3 <skill-dir>/scripts/scan_comments.py --accept <fingerprint> --reason "<why it stays>"   # each Keep; add --review if Step 2 found it
-python3 <skill-dir>/scripts/scan_comments.py --prune-baseline                                  # after fixes
+```
+// keep-comment: Safari fires resize twice, https://example.com/bug/123
+value = load()  # type: ignore[no-any-return]  # keep-comment: the vendor's stub is wrong, see issue 42
 ```
 
-This updates `.agent-checks/baseline.json`, which is meant to be committed, so the next scan lists only new items. To accept all the remaining debt and only look at new comments from now on, use `--write-baseline`, if the user agrees.
+- Add one only after the user approved that comment and its reason. An unapproved pragma is a suppression like any other.
+- The reason says why the code can't be fixed. "Needed" or "false positive" is not a reason.
+- Good comments need none. It is for a comment the audit questions again and again.
+
+**Old debt in bulk: the baseline.** If the user agrees to leave the remaining items and only look at new ones from now on, do this once the fixes are merged, on a new branch from the updated base branch:
+
+```bash
+python3 <skill-dir>/scripts/scan_comments.py --write-baseline   # accept everything the script flags now
+python3 <skill-dir>/scripts/scan_comments.py --prune-baseline   # later, after fixes: drop what is gone
+```
+
+This updates `.agent-checks/baseline.json`, which is meant to be committed. Where a pragma can't go in the code, `--accept <fingerprint> --reason "<why>"` records a single item there (with `--review` if Step 2 found it).
 
 ## Step 8: Report
 
@@ -154,12 +167,13 @@ This updates `.agent-checks/baseline.json`, which is meant to be committed, so t
 | `baseline changes need a full scan` | Drop `--git-diff`, `--base` and `--glob`. A partial scan would forget the files it didn't read. |
 | `warning: <folder> is not the repository root` | Run the command again from the repository root. From a subfolder, accepted items show up as new. |
 | `not a valid baseline` | Fix the JSON by hand if you can: it may hold `--accept` reasons that aren't committed. Otherwise copy the broken file aside, then restore the committed one with `git checkout -- .agent-checks/baseline.json`. If it was never committed, ask the user before recreating it. |
-| Removing a suppression brings back an error nobody can fix | It is a Keep: use the narrowest suppression (one rule, one line), link the upstream issue, and `--accept` it with the reason. |
+| Removing a suppression brings back an error nobody can fix | It is a Keep: use the narrowest suppression (one rule, one line), link the upstream issue, and propose a `keep-comment` with the reason. |
 | Tests fail after a fix | The workaround was holding something up, so the root cause was wrong. Go back to it. Never restore the comment and call it done, and never change the test to fit. |
+| A sub-task added a `keep-comment` on its own | Send it back: fix the code, or propose the pragma in the report. |
 | A sub-task reports `needs-owner` | Ask the user its question, then continue that sub-task. Let the others run on. |
 | A finished sub-task's worktree is still there | Its branch is safe. Remove the folder with `git worktree remove <path>`, or give the user that command. Never add the folder to a commit. |
 | The small-model subagent is missing or fails, or its report names no commands | Run the lint, type and test commands yourself. For Step 2, judge the batches yourself, one at a time. |
 | A reviewer reports hundreds of `redundant` comments in old code | The scan had no `--base` or `--git-diff`. Ignore them, and don't delete any. |
 | A reviewer's `judged` count is wrong twice | Judge that batch yourself. |
-| `--write-baseline with --review would accept every comment unread` | Drop `--review`. To keep one judged comment, use `--accept` with `--review`. |
+| `--write-baseline with --review would accept every comment unread` | Drop `--review`. To keep one judged comment, use `keep-comment` (Step 7). |
 | No subagent tool, or worktrees don't work here | Do the groups yourself, one branch at a time, with the same packet as your brief. |

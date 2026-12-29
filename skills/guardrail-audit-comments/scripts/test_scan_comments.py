@@ -106,6 +106,23 @@ class ScanTextTest(unittest.TestCase):
     def test_two_directives_on_one_line_are_one_item(self):
         self.assertEqual(found("x = 1  # type: ignore  # noqa", "py"), [(1, "suppression")])
 
+    def test_keep_comment_pragma(self):
+        why = "keep-comment: Safari fires resize twice"
+        for lang, src in [("js", f"x() // HACK {why}"), ("js", f"/* unfortunately\n * {why} */"),
+                          ("js", f"// eslint-disable-next-line no-x -- {why}"), ("py", f"x = y  # type: ignore  # {why}"),
+                          ("rust", f"#[allow(dead_code)] // {why}"), ("js", f"// {why}\n// b\n// c\n// d")]:
+            with self.subTest(src):
+                self.assertEqual(found(src, lang), [(1, "new-pragma")])
+        self.assertEqual(items("// " + why)[0]["excerpt"], "Safari fires resize twice")
+
+    def test_pragma_needs_a_reason_and_covers_only_its_own_lines(self):
+        for src in ("// keep-comment", "// keep-comment:", "/* keep-comment: ok */", "// keep-comment: just because"):
+            with self.subTest(src):
+                self.assertEqual(found(src), [(1, "pragma-without-reason")])
+        self.assertEqual(found("x() // keep-comment: Safari fires twice\ny() // HACK"), [(1, "new-pragma"), (2, "justification")])
+        self.assertEqual(found("// eslint-disable x keep-comment"), [(1, "pragma-without-reason"), (1, "suppression")])
+        self.assertEqual(found("// a keep-comment pragma skips it for now"), [(1, "justification")])
+
     def test_docs_and_license_headers_are_not_long_comments(self):
         four = "// a\n// b\n// c\n// d\n"
         self.assertEqual(found("/**\n * a\n * b\n */\nx"), [])
@@ -169,6 +186,17 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(excerpts("--base", "main"), ["// HACK committed", "// HACK untracked"])
         with self.assertRaisesRegex(ScanError, "fetch-depth"):
             self.run_main("--base", "nope")
+
+    def test_pragmas_are_items_when_new_and_skipped_when_old(self):
+        self.write("a.js", "x\n")
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-qm", "1")
+        self.write("a.js", "x\n// keep-comment: Safari fires twice\n")
+        self.assertEqual([i["category"] for i in json.loads(self.run_main("--git-diff")[1])["items"]], ["new-pragma"])
+        result = json.loads(self.run_main()[1])
+        self.assertEqual((result["items"], result["skipped"]),
+                         ([], [{"what": "a.js:2", "reason": "keep-comment: Safari fires twice"}]))
 
     def test_save_keeps_the_list_out_of_git_and_of_the_next_scan(self):
         self.write("a.js", "// HACK\n")

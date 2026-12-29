@@ -9,6 +9,9 @@
 Reads Python, JavaScript, TypeScript, Go, Rust, Java, C# and Swift. API docs (`/** */`, `///`, Go declarations) and
 license headers don't count as long blocks; generated files are listed as skipped.
 
+`keep-comment: <reason>` in a comment leaves that comment, and a suppression on its lines, out. Without a reason of three
+words it is reported. With --git-diff or --base, new ones are listed as new-pragma; otherwise they are listed as skipped.
+
 --review writes .guardrails/review/batch-NNN.md: the comments no keyword catches, and the long blocks, each with the
 lines around it. Judge them with ../references/comment-rubric.md.
 Exit codes: 0 done, 1 items left with --fail-on-findings, 2 bad input or setup.
@@ -41,12 +44,18 @@ GENERATED = re.compile(r"@generated|\bDO NOT EDIT\b|auto-?generated", re.I)
 DOC = re.compile(r"/\*[*!]|//[/!]")
 GO_DECLARATION = re.compile(r"\s*(?:func|type|var|const|package)\b")
 
+PRAGMA = re.compile(r"\bkeep-comment(?::|[ \t]*$)(.*)", re.S | re.M)  # needs the colon, so prose can mention it
+MIN_REASON_WORDS = 3
+
 SUPPRESSION_FIX = "Fix the type or lint error it hides, then delete the suppression."
 WORKAROUND_FIX = "Check whether the workaround is still needed. Fix the root cause, then delete the comment."
+PRAGMA_RULE = "keep-comment"
 REVIEW_RULE = "needs-judgment"
 REVIEW_FIX = "Judge it with references/comment-rubric.md: does the code need fixing instead of explaining?"
 BATCH = 40         # comments per file: what one small-model pass reads carefully
 MAX_SHOWN = 60     # lines per comment
+REASON_FIX = "Say why it stays (keep-comment: <reason>), or fix the code and delete the comment."
+NEW_PRAGMA_FIX = "Show it to the user: only they approve a keep-comment."
 LONG_FIX = "Check whether this explains a brittle pattern. If so, fix the pattern or enforce the rule in code."
 
 
@@ -92,13 +101,29 @@ def scan_text(file, text, lang, max_block, context=None):
     """(items, error or None) for one file. With `context`, every other comment is listed too, for review."""
     comments, code, error = comments_of(text, lang)
     lines = text.split("\n")
-    items = []
+    items, kept = [], set()  # kept: lines a valid pragma covers
+    blocks = []
+    for b in group(text, comments):
+        pragma = PRAGMA.search(MARKERS.sub("", text[b.start:b.end]))
+        if not pragma:
+            blocks.append(b)
+            continue
+        reason = pragma[1].replace("*/", "").strip()
+        if len(reason.split()) >= MIN_REASON_WORDS:
+            kept.update(range(b.first, b.last + 1))
+            items.append(make_item(TOOL, file, b.first, "new-pragma", PRAGMA_RULE, text[b.start:b.end], NEW_PRAGMA_FIX,
+                                   "low", excerpt=reason, end_line=b.last))
+        else:
+            items.append(make_item(TOOL, file, b.first, "pragma-without-reason", "keep-comment-reason",
+                                   text[b.start:b.end], REASON_FIX, "medium", end_line=b.last))
 
     def line_of(offset):
         return text.count("\n", 0, offset) + 1
 
     def suppression(offset):
         n = line_of(offset)
+        if n in kept:
+            return
         items.append(make_item(TOOL, file, n, "suppression", "lint-or-type-suppression", lines[n - 1],
                                SUPPRESSION_FIX, "medium"))
 
@@ -112,7 +137,7 @@ def scan_text(file, text, lang, max_block, context=None):
         for m in CODE_SUPPRESSION[lang].finditer(code):
             suppression(m.start())
 
-    for b in group(text, comments):
+    for b in blocks:
         body = text[b.start:b.end]
         plain = MARKERS.sub("", body)  # same line count, so "because of\n// a bug" still matches
         excuse = WORKAROUND.search(plain)
@@ -184,10 +209,15 @@ def main(argv=None):
             raise ScanError("--write-baseline with --review would accept every comment unread: drop one of them")
         args.save = True
     root = root_of(args)
-    code = finish(args, TOOL, "CMT", root, *scan(root, args.globs, args.max_block, args.context if args.review else None),
-                  covers=lambda rule: args.review or rule != REVIEW_RULE)
+    by_diff = bool(args.base or args.git_diff)
+    items, count, skipped = scan(root, args.globs, args.max_block, args.context if args.review else None)
+    if not by_diff:  # existing pragmas were approved: count them, don't ask again
+        skipped += [{"what": f"{i['file']}:{i['line']}", "reason": f"keep-comment: {i['excerpt']}"}
+                    for i in items if i["rule"] == PRAGMA_RULE]
+        items = [i for i in items if i["rule"] != PRAGMA_RULE]
+    code = finish(args, TOOL, "CMT", root, items, count, skipped, covers=lambda rule: args.review or rule != REVIEW_RULE)
     if args.review and not (args.prune_baseline or args.accept):
-        write_batches(root, bool(args.base or args.git_diff))
+        write_batches(root, by_diff)
     return code
 
 
