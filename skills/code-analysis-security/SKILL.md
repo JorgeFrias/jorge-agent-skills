@@ -1,6 +1,6 @@
 ---
 name: code-analysis-security
-description: Scan a repo for vulnerabilities in code, dependencies, secrets (files and git history), Dockerfiles and images with semgrep, osv-scanner, gitleaks and trivy, then review access, payment and login logic by hand. Writes .security-scan/findings.json for ticket-create-findings. Use for security scans or audits, leaked secrets, vulnerable packages or recurring scans; to review a change, use code-review.
+description: Scan a repo for vulnerabilities in code, dependencies, secrets (files and git history), Dockerfiles and images with semgrep, osv-scanner, gitleaks and trivy, and review access, payment and login logic by hand. Writes .security-scan/findings.json for ticket-create-findings. Use for security scans or audits, leaked secrets, vulnerable packages or recurring scans; to review a change, use code-review.
 ---
 
 # Vulnerability Scan
