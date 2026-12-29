@@ -1,6 +1,6 @@
 ---
 name: code-analysis-security
-description: Scan a repository for security vulnerabilities in code (Python, Java, JS/React, Swift), dependencies, secrets (files and git history), Dockerfiles and container images with semgrep, osv-scanner, gitleaks and trivy, then review access, payment and login logic by hand. Triages, writes .security-scan/findings.json, and can run on a schedule that files tickets through ticket-create-findings.
+description: Scan a repository for vulnerabilities in code, dependencies, secrets (files and git history), Dockerfiles and images with semgrep, osv-scanner, gitleaks and trivy, then review access, payment and login logic by hand. Writes .security-scan/findings.json for ticket-create-findings. Use for security scans or audits, leaked secrets, vulnerable packages or recurring scans; to review a change, use code-review.
 ---
 
 # Vulnerability Scan
@@ -103,18 +103,20 @@ First check that no secret got into the output. Triage text and snippets are the
 gitleaks dir <root>/.security-scan --redact --no-banner --verbose
 ```
 
-If it reports a leak, replace that value with `<redacted>` in the file it names and run it again before you go on.
+Exit 0 means clean. Exit 1 means it found a value: replace it with `<redacted>` in the file it names and run it again before you go on. If gitleaks isn't installed, read the snippets and your own text for values yourself, and list this check as not run.
 
 Then summarize for the user, in this order:
-- Counts by severity after triage, and the commit that was scanned.
-- The top findings. With `--base`, list what the branch added first and what was already there separately.
-- The false positives, each with its reason (group the ones that share a reason).
-- The answer to each manual question.
-- **Not checked:** every status other than `ok`, every `not checked` answer, test folders (semgrep), and running systems, because this scan only reads files.
+1. **Outcome:** counts by severity after triage, and whether anything must be fixed now.
+2. **Scope:** the commit, the base, the checks that ran, and every check with a status other than `ok`.
+3. **Findings, most severe first.** Each has its severity, `path:line`, a short title, what it means for this app, and the fix. With `--base`, list what the branch added first and what was already there separately.
+4. **False positives,** each with its reason (group the ones that share a reason).
+5. **The answer to each manual question.**
+6. **Next step:** what the user has to decide. See below for tickets.
+7. **Not checked:** every `not checked` answer, test folders (semgrep), and running systems, because this scan only reads files.
 
-Then:
+For the tickets:
 
-- **Interactive:** offer to run `ticket-create-findings` on `<root>/.security-scan/findings.json`. Its first run on a project needs your approval of each ticket.
+- **Interactive:** offer to run `ticket-create-findings` on `<root>/.security-scan/findings.json`. On its first run in a project, the user approves each ticket.
 - **Scheduled:** run `ticket-create-findings` in unattended mode (it applies the per-run cap).
 
 ## Step 6: Fix (interactive only, when the user asks)
@@ -123,12 +125,12 @@ The scan never changes the project's code. When the user asks for a fix, take on
 
 1. Write a test that shows the problem, such as one user requesting another's record, and run it. It must fail. If it passes, the finding may be wrong: go back to its triage.
 2. Make the fix and run the test again. It must pass, along with the existing tests.
-3. For a dependency, configuration or image, where a test makes no sense, scan again and check that the fingerprint is gone.
+3. For a dependency, configuration or image, where a test makes no sense, scan again with `--out <a temporary folder>` and check that the fingerprint is gone. Without `--out`, the new scan overwrites your triage and manual findings.
 4. For a secret, ask the user to revoke it first. Never rewrite git history unless they ask for it.
 
 ## Step 7: Offer a schedule (interactive only, once per project)
 
-Offer this only after the first ticket run has been approved, so `.security-scan/approved` exists. Ask for the cadence (suggest weekly, Monday 09:00), then create a local scheduled task with `create_scheduled_task` (task id `vuln-scan-<repo-name>`), using this prompt with the placeholders filled in:
+Offer this only after the first ticket run has been approved, so `.security-scan/approved` exists. Ask for the cadence (suggest weekly, Monday 09:00), then create a local scheduled task with your agent's scheduler, such as `create_scheduled_task` in the Claude desktop app (task id `vuln-scan-<repo-name>`), using this prompt with the placeholders filled in:
 
 ```
 Scheduled vulnerability scan for the repository at <absolute root>. Unattended: do not ask questions, do not install software.
@@ -151,15 +153,16 @@ Tell the user it runs only while the app is open; a missed run happens at the ne
 | A scanner is recorded as `error: ...` in `tools` | Read the message, fix the cause (network, auth, unsupported file), and re-run the scan. If it can't be fixed, report that check as failed, never as clean. |
 | `trivy image` fails to pull an image (offline, private registry, rate limit) | Re-run with `--no-images` and report the images as not scanned. For a private registry, ask the user to `docker login` first. |
 | `osv-scanner` says `partial` | Direct dependencies were checked, indirect ones may not be. Allow the host the message names (usually `api.deps.dev`) and scan again, or list it as not checked. |
+| `semgrep` says `partial` | Read the files it names yourself for the step 3 and 4 questions, or list them as not checked. |
 | `gitleaks:history` says `partial: shallow clone` | Interactive: offer `git fetch --unshallow`, then scan again. Unattended: say in the summary that older commits were not scanned. |
 | `--base ...: no common commit with HEAD` | Check the name with `git branch -a`, use `origin/<branch>`, or fetch it. Don't guess another base. |
-| `base comparison` is an error, or a check ends in `(base)` | The findings are valid, but the ones marked `unknown` can't be split into added and existing. Say so; never report them as added by the branch. |
+| `base comparison` is an error, or a check ends in `(base)` | The findings are valid, but the ones marked `unknown` can't be split into added and existing. Say so; never report them as added by the branch. If a `(base)` check is only `partial`, some findings marked `branch` may be older: check those against the base before you blame the branch. |
 | A stopped run left a temporary worktree | `git worktree prune` once its temporary folder is gone. Never remove a worktree the scan did not create. |
 | `review.json is not complete` | It lists each unanswered question or missing field. Answer from the code, or write `not checked: <why>`. Never write `ok` to get past the check. |
-| `findings.json` is invalid after triage edits | Re-read the file, fix the JSON syntax at the reported position, and validate with `python3 -m json.tool <root>/.security-scan/findings.json`. |
+| `findings.json is damaged`, `cannot read ...`, or the JSON is invalid after triage edits | Re-read the file, fix the field or position the message names, and validate with `python3 -m json.tool <root>/.security-scan/findings.json`. |
 | The `ticket-create-findings` skill isn't installed | Keep `findings.json` and `report.md` as they are. Interactive: tell the user that filing tickets needs that skill installed, and don't offer a schedule. Unattended: say in the summary that no tickets were filed because the skill is missing. Never file tickets by hand. |
 | The schedule's `git pull --ff-only` fails | Scan the current checkout and say in the summary that it may be stale. |
-| `create_scheduled_task` isn't available in this agent | Give the user the scheduled prompt and suggest their agent's own scheduler, cron (macOS, Linux) or Task Scheduler (Windows). |
+| This agent has no scheduler | Give the user the scheduled prompt and suggest their agent's own scheduler, cron (macOS, Linux) or Task Scheduler (Windows). |
 
 ---
 

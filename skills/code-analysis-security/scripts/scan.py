@@ -430,7 +430,7 @@ def set_origins(findings, status, root, base):
             git(root, "worktree", "remove", "--force", str(tree))
     known = {f["fingerprint"] for f in base_findings}
     failed = {k for k, v in base_status.items() if v.startswith("error")}
-    status.update({f"{k} (base)": v for k, v in base_status.items() if k in failed})
+    status.update({f"{k} (base)": v for k, v in base_status.items() if v.startswith(("error", "partial"))})
     new_commits = set((git(root, "rev-list", f"{base}..HEAD") or "").split())
     for f in findings:
         if f["category"] == "container-image":
@@ -479,11 +479,30 @@ def review_problems(review):
             out.append(f"finding {i}: question {f['question']!r} is not one of {', '.join(REVIEW_QUESTIONS)}")
         if "severity" not in missing and f["severity"] not in SEVERITIES:
             out.append(f"finding {i}: severity {f['severity']!r} is not one of {', '.join(SEVERITIES)}")
+        if f.get("origin") not in (None, "branch", "existing"):
+            out.append(f"finding {i}: origin {f['origin']!r} is not branch or existing")
         key = (f.get("question"), f.get("file"), f.get("symbol"))
         if not missing and key in seen:  # the same fingerprint would drop the second one
             out.append(f"finding {i}: same question, file and symbol as an earlier finding, combine them")
         elif not missing:
             seen.add(key)
+    return out
+
+
+def triage_problems(result):
+    """What triage edits broke in findings.json, one line each."""
+    if not isinstance(result, dict) or not isinstance(result.get("findings"), list):
+        return ['top level must be {"findings": [...]}']
+    out = []
+    for i, f in enumerate(result["findings"]):
+        if not isinstance(f, dict):
+            out.append(f"finding {i}: not an object")
+            continue
+        missing = [k for k in ("fingerprint", "category", "location", "other_locations") if k not in f]
+        if missing:
+            out.append(f"finding {i}: missing {', '.join(missing)}")
+        if f.get("severity") not in SEVERITIES:
+            out.append(f"finding {i}: severity {f.get('severity')!r} is not one of {', '.join(SEVERITIES)}")
     return out
 
 
@@ -510,10 +529,11 @@ def add_review(out):
             print(f"cannot read {out / name}: {e}", file=sys.stderr)
             return 1
     result, review = loaded
-    bad = review_problems(review)
-    if bad:
-        print("review.json is not complete:\n" + "\n".join(bad), file=sys.stderr)
-        return 1
+    for problem, bad in (("findings.json is damaged", triage_problems(result)),
+                         ("review.json is not complete", review_problems(review))):
+        if bad:
+            print(f"{problem}:\n" + "\n".join(bad), file=sys.stderr)
+            return 1
     added = parse_review(review)
     result["findings"] = merge([f for f in result["findings"] if f["category"] != "manual"] + added)
     result["manual_review"] = {q: review["answers"][q] for q in REVIEW_QUESTIONS}

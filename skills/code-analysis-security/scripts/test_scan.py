@@ -268,6 +268,16 @@ class TestGitRepository(unittest.TestCase):
                                    "brief.env": "branch", "local.env": "ignored-file"})
         self.assertEqual(len(git(self.root, "worktree", "list").splitlines()), 1)  # the base checkout is cleaned up
 
+    def test_partial_base_scan_is_reported(self):
+        def osv_partial_on_base(cmd, cwd, ok_codes=(0, 1), on_stderr=None):
+            if on_stderr and cwd != self.root:
+                on_stderr("failed resolution for requirements.txt")
+            return {}
+        with mock.patch.object(scan, "run_json", osv_partial_on_base):
+            status = scan.run_all(self.root, scan_images=False, base="main")[1]
+        self.assertEqual(status["osv-scanner"], "ok")
+        self.assertTrue(status["osv-scanner (base)"].startswith("partial: "))
+
     def test_failed_base_scan_is_unknown_not_added_by_the_branch(self):
         real = scan.run_gitleaks
 
@@ -364,14 +374,28 @@ class TestReview(unittest.TestCase):
 
     def test_incomplete_review_is_reported_and_changes_nothing(self):
         del self.review["answers"]["rate-limits"]
-        self.review["findings"] += [dict(self.review["findings"][0]), {"question": "nope", "severity": "urgent"}, "x"]
+        self.review["findings"] += [dict(self.review["findings"][0]), {"question": "nope", "severity": "urgent", "origin": "main"}, "x"]
         data, code, err = self.add(self.review)
         self.assertEqual((code, len(data["findings"])), (1, 1))
         for text in ("rate-limits has no answer", "finding 1: same question, file and symbol",
                      "finding 2: missing file, symbol, title, description, fix", "finding 2: question 'nope'",
-                     "finding 2: severity 'urgent'", "finding 3: not an object"):
+                     "finding 2: severity 'urgent'", "finding 2: origin 'main'", "finding 3: not an object"):
             self.assertIn(text, err)
         self.assertIn("cannot read", self.add("{not json")[2])
+
+    def test_findings_damaged_in_triage_are_reported_not_crashed(self):
+        self.assertEqual(scan.triage_problems({}), ['top level must be {"findings": [...]}'])
+        ok = scan.finding(fingerprint="vulnfp1", severity="low", category="code", location="b.py:1")
+        self.assertEqual(scan.triage_problems({"findings": [ok]}), [])
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "review.json").write_text(json.dumps(self.review))
+            Path(root, "findings.json").write_text(json.dumps({"findings": [{"severity": "High"}, "x"]}))
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(scan.main([root, "--out", root, "--add-review"]), 1)
+        for text in ("findings.json is damaged", "finding 0: missing fingerprint, category, location, other_locations",
+                     "finding 0: severity 'High'", "finding 1: not an object"):
+            self.assertIn(text, err.getvalue())
 
 
 class TestMain(unittest.TestCase):
