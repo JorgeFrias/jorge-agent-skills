@@ -49,6 +49,9 @@ Names follow `<domain>-<category>[-<specialization>]`, so with the plugin, typin
 | `code-analysis-structure` | Proposes a feature-folder layout from evidence (references, git co-change, names) for Swift, Python and Java; moves files on request. |
 | `code-analysis-security` | Scans code, dependencies, secrets and Docker files/images (semgrep, osv-scanner, gitleaks, trivy), triages the results, and can run on a schedule. |
 | `ticket-create-findings` | Files tickets for security findings in Jira, Trello or GitHub Issues, skipping any that already have one. |
+| `guardrail-enforce-rule` | Turns a correction into a check that fails (type, lint rule, test, or a regex rule in the repo's `.agent-checks/`) instead of another prose rule, in a sub-task of its own. |
+| `guardrail-prune-markdown` | Audits `AGENTS.md`, `CLAUDE.md` and similar files, turns enforceable rules into checks, and deletes lines once what replaces them passes CI. |
+| `guardrail-audit-comments` | Finds comments that excuse bad practices: a script catches suppressions and HACK-style excuses, a small model judges every other comment with its code. Fixes the causes in sub-tasks, and adds checks so they don't return. |
 | `git-commit-message` | Writes a Conventional Commit message from the staged diff. |
 | `skill-review` | Reviews skills in any repo against this repo's rulebook (shape, steps, error recovery, tests, portability, report format), asks which rule groups apply there (say, Claude Code only), and fixes those. |
 | `product-team` | Delivers a whole feature with a virtual product team: a PM agent orchestrates an architect, UI/UX and copy designer, implementers, reviewers and a test runner, and asks you only about user-facing or product-direction calls. |
@@ -56,7 +59,7 @@ Names follow `<domain>-<category>[-<specialization>]`, so with the plugin, typin
 
 ### Requirements
 
-- **Python 3** for the skills with scripts. On Windows the command is usually `python` (or `py`), not `python3`; read the commands in this repo that way. (`code-analysis-*`, `code-refactor-srp-dry`, `skill-review`, `ticket-create-findings`).
+- **Python 3** for the skills with scripts. On Windows the command is usually `python` (or `py`), not `python3`; read the commands in this repo that way. (`code-analysis-*`, `code-refactor-srp-dry`, `guardrail-*`, `skill-review`, `ticket-create-findings`). `guardrail-*` needs 3.10 or later.
 - **`code-analysis-security`**: semgrep, osv-scanner, gitleaks and trivy. Its `--check` step lists what's missing with the install command (`brew` on macOS and Linux, `scoop` or `pip` on Windows).
 - **`ticket-create-findings`**: a `.vuln-tickets.yml` in the target repo, plus the Atlassian or Trello connector, or `gh auth login` for GitHub Issues.
 
