@@ -292,7 +292,7 @@ def referenced_images(root):
 
 # ---------- running tools ----------
 
-def run_json(cmd, cwd, ok_codes=(0, 1)):
+def run_json(cmd, cwd, ok_codes=(0, 1), on_stderr=None):
     proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT)
     if proc.returncode not in ok_codes:
         message = proc.stderr.strip()
@@ -302,6 +302,8 @@ def run_json(cmd, cwd, ok_codes=(0, 1)):
             except (ValueError, KeyError, TypeError):
                 message = "no error message"
         raise RuntimeError(f"exit {proc.returncode}: {message[-400:]}")
+    if on_stderr:
+        on_stderr(proc.stderr)
     return json.loads(proc.stdout) if proc.stdout.strip() else {}
 
 
@@ -363,8 +365,16 @@ def scan_files(root):
         return parse_semgrep(data, root)
 
     findings = run_step(status, "semgrep", semgrep)
-    findings += run_step(status, "osv-scanner", lambda: parse_osv(run_json(
-        ["osv-scanner", "scan", "source", "-r", "--format", "json", "."], root, (0, 1, 128)), root))
+
+    def osv():
+        def note_failures(stderr):  # osv-scanner still exits 0 or 1 when part of its work failed
+            errors = [line for line in stderr.splitlines() if line.startswith(("Error", "failed"))]
+            if errors:
+                status["osv-scanner"] = f"partial: indirect dependencies or files may be missing: {errors[0][:300]}"
+        return parse_osv(run_json(["osv-scanner", "scan", "source", "-r", "--format", "json", "."], root, (0, 1, 128),
+                                  note_failures), root)
+
+    findings += run_step(status, "osv-scanner", osv)
     findings += run_step(status, "gitleaks", lambda: run_gitleaks(root, "dir", "."))
     findings += run_step(status, "trivy:config", lambda: parse_trivy_config(run_json(
         ["trivy", "config", "--format", "json", "--quiet", "--exit-code", "0", "."], root), root))

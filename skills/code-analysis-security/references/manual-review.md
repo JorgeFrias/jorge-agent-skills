@@ -49,4 +49,5 @@ Write `<root>/.security-scan/review.json`:
 - **`answers`** needs all five ids. Start each with `ok`, `N findings`, `not checked` or `not applicable`, then say what you read or why not.
 - **`symbol`** is the function, class or route that lacks the check, exactly as the code spells it. The fingerprint is built from the question, file and symbol, so a different spelling next time files a second ticket. If `findings.json` from an earlier run or an existing ticket has the same problem, reuse its symbol.
 - **`line`** is optional. With `--base`, also set `"origin"`: `branch` if the branch added the problem, `existing` if it was already there.
+- If a scanner already reported the problem, name its fingerprint in the answer and don't add it again.
 - One finding per question, file and symbol. Never put a secret value in any field.

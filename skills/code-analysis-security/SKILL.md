@@ -63,7 +63,7 @@ Every finding has:
 | `origin` | Only with `--base`: `branch` (the branch added it), `existing`, `ignored-file` (in a file git ignores) or `unknown` (the base scan failed). A line the branch edited or a file it renamed counts as `branch`. |
 | `triage` | `pending` from the script; you set it in step 3. |
 
-The same file records `commit`, `uncommitted_changes`, `base_commit` and the status of every check in `tools`. A status other than `ok` means something was not covered: `partial` names what semgrep could not read or a shallow history, and `skipped folders` counts results left out of untracked dependency and build folders and other worktrees.
+The same file records `commit`, `uncommitted_changes`, `base_commit` and the status of every check in `tools`. A status other than `ok` means something was not covered: `partial` names files semgrep could not read, a dependency lookup that failed, or a shallow history, and `skipped folders` counts results left out of untracked dependency and build folders and other worktrees.
 
 ## Step 3: Triage (agent judgment)
 
@@ -150,6 +150,7 @@ Tell the user it runs only while the app is open; a missed run happens at the ne
 | `--check` shows a tool as `MISSING` | Interactive: offer the install command it prints. Unattended: scan without it and name the skipped check in the summary. |
 | A scanner is recorded as `error: ...` in `tools` | Read the message, fix the cause (network, auth, unsupported file), and re-run the scan. If it can't be fixed, report that check as failed, never as clean. |
 | `trivy image` fails to pull an image (offline, private registry, rate limit) | Re-run with `--no-images` and report the images as not scanned. For a private registry, ask the user to `docker login` first. |
+| `osv-scanner` says `partial` | Direct dependencies were checked, indirect ones may not be. Allow the host the message names (usually `api.deps.dev`) and scan again, or list it as not checked. |
 | `gitleaks:history` says `partial: shallow clone` | Interactive: offer `git fetch --unshallow`, then scan again. Unattended: say in the summary that older commits were not scanned. |
 | `--base ...: no common commit with HEAD` | Check the name with `git branch -a`, use `origin/<branch>`, or fetch it. Don't guess another base. |
 | `base comparison` is an error, or a check ends in `(base)` | The findings are valid, but the ones marked `unknown` can't be split into added and existing. Say so; never report them as added by the branch. |

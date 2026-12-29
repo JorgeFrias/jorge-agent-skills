@@ -180,7 +180,7 @@ TRIVY_CONFIG = {"Results": [{"Target": "Dockerfile", "Misconfigurations": [
     {"ID": "DS002", "Title": "Root user", "Message": "root", "Severity": "HIGH", "Status": "FAIL"}]}]}
 
 
-def fake_run_json(cmd, cwd, ok_codes=(0, 1)):
+def fake_run_json(cmd, cwd, ok_codes=(0, 1), on_stderr=None):
     if cmd[0] == "semgrep":
         raise RuntimeError("exit 2: semgrep crashed")
     return OSV_DATA if cmd[0] == "osv-scanner" else TRIVY_CONFIG
@@ -318,6 +318,16 @@ class TestSemgrepPartial(unittest.TestCase):
         with mock.patch.object(scan.shutil, "which", lambda name: name if name == "semgrep" else None), \
                 mock.patch.object(scan, "run_json", return_value=data):
             self.assertEqual(scan.scan_files("/r")[1]["semgrep"], "partial: 1 files not fully analyzed: big.js")
+
+
+class TestOsvPartial(unittest.TestCase):
+    def test_failed_lookup_of_indirect_dependencies_is_partial(self):
+        proc = mock.Mock(returncode=1, stdout="{}", stderr="Scanning dir .\nfailed resolution for requirements.txt: 403\n")
+        with mock.patch.object(scan.shutil, "which", lambda name: name if name == "osv-scanner" else None), \
+                mock.patch.object(scan.subprocess, "run", return_value=proc):
+            status = scan.scan_files("/r")[1]["osv-scanner"]
+        self.assertTrue(status.startswith("partial: "), status)
+        self.assertIn("failed resolution for requirements.txt", status)
 
 
 class TestReview(unittest.TestCase):
