@@ -4,10 +4,12 @@
 import io
 import json
 import ntpath
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -160,6 +162,12 @@ class TestRunJson(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "exit 3: boom"):
                 scan.run_json([sys.executable, "-c", "import sys; sys.stderr.write('boom'); sys.exit(3)"], root)
 
+    def test_error_reported_only_in_the_json_is_shown(self):
+        code = "import sys; print('{\"errors\": [{\"message\": \"HTTP 404\"}]}'); sys.exit(7)"
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaisesRegex(RuntimeError, "exit 7: HTTP 404"):
+                scan.run_json([sys.executable, "-c", code], root)
+
     def test_empty_stdout_returns_empty_dict(self):
         with tempfile.TemporaryDirectory() as root:
             self.assertEqual(scan.run_json([sys.executable, "-c", "pass"], root), {})
@@ -172,7 +180,7 @@ TRIVY_CONFIG = {"Results": [{"Target": "Dockerfile", "Misconfigurations": [
     {"ID": "DS002", "Title": "Root user", "Message": "root", "Severity": "HIGH", "Status": "FAIL"}]}]}
 
 
-def fake_run_json(cmd, cwd, ok_codes=(0, 1)):
+def fake_run_json(cmd, cwd, ok_codes=(0, 1), on_stderr=None):
     if cmd[0] == "semgrep":
         raise RuntimeError("exit 2: semgrep crashed")
     return OSV_DATA if cmd[0] == "osv-scanner" else TRIVY_CONFIG
@@ -188,6 +196,206 @@ class TestRunAll(unittest.TestCase):
         self.assertEqual(status["semgrep"], "error: exit 2: semgrep crashed")
         self.assertTrue(status["gitleaks"].startswith("skipped: not installed"))
         self.assertEqual((status["osv-scanner"], status["trivy:config"]), ("ok", "ok"))
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=root, check=True,
+                          capture_output=True, text=True, encoding="utf-8").stdout.strip()
+
+
+def fake_gitleaks(root, *args):
+    """Reports each line starting with SECRET in the files, or in every commit for `git`, redacted like the real one."""
+    def leak(path, n, commit=""):
+        return {"RuleID": "r", "File": path, "StartLine": n, "EndLine": n, "Match": "REDACTED", "Commit": commit}
+    leaks = []
+    if args[0] == "dir":
+        for p in sorted(Path(root).rglob("*.env")):
+            leaks += [leak(p.relative_to(root).as_posix(), n)
+                      for n, line in enumerate(p.read_text().splitlines(), 1) if line.startswith("SECRET")]
+    else:
+        for commit in git(root, "rev-list", "HEAD").split():
+            for path in git(root, "diff-tree", "--root", "--no-commit-id", "--name-only", "--diff-filter=AM", "-r", commit).split():
+                leaks += [leak(path, n, commit) for n, line in
+                          enumerate(git(root, "show", f"{commit}:{path}").splitlines(), 1) if line.startswith("SECRET")]
+    return scan.parse_gitleaks(leaks, root)
+
+
+@unittest.skipUnless(shutil.which("git"), "needs git")
+class TestGitRepository(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = str(Path(tmp.name).resolve())
+        git(self.root, "init", "-q", "-b", "main")
+        self.commit("old", {"kept.env": "SECRET 1\n", "deleted.env": "SECRET 2\n", ".gitignore": "local.env\nnode_modules\n"})
+        git(self.root, "rm", "-q", "deleted.env")
+        self.commit("remove", {})
+        for patch in (mock.patch.object(scan, "run_gitleaks", fake_gitleaks),
+                      mock.patch.object(scan, "run_json", lambda *a, **k: {}),
+                      mock.patch.object(scan.shutil, "which", lambda name: name)):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def write(self, files):
+        for name, text in files.items():
+            Path(self.root, name).parent.mkdir(parents=True, exist_ok=True)
+            Path(self.root, name).write_text(text)
+
+    def commit(self, message, files):
+        self.write(files)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", message)
+
+    def test_history_finds_deleted_secrets_and_merges_with_the_file(self):
+        findings, status = scan.run_all(self.root, scan_images=False)
+        by_file = {scan.file_of(f).split(":")[0]: f for f in findings}
+        self.assertEqual(sorted(by_file), ["deleted.env", "kept.env"])
+        self.assertIn("(commit ", by_file["deleted.env"]["location"])
+        self.assertEqual(by_file["kept.env"]["location"], "kept.env:1")
+        self.assertEqual(len(by_file["kept.env"]["other_locations"]), 1)  # the same secret in history
+        self.assertEqual(status["gitleaks:history"], "ok")
+
+    def test_base_separates_branch_existing_and_ignored(self):
+        git(self.root, "switch", "-q", "-c", "feature")
+        self.commit("new", {"new.env": "SECRET 3\n"})
+        self.commit("gone again", {"brief.env": "SECRET 4\n"})
+        git(self.root, "rm", "-q", "brief.env")
+        self.commit("remove", {})
+        self.write({"local.env": "SECRET 5\n"})
+        findings, status = scan.run_all(self.root, scan_images=False, base="main")
+        origins = {scan.file_of(f).split(":")[0]: f["origin"] for f in findings}
+        self.assertEqual(origins, {"kept.env": "existing", "deleted.env": "existing", "new.env": "branch",
+                                   "brief.env": "branch", "local.env": "ignored-file"})
+        self.assertEqual(len(git(self.root, "worktree", "list").splitlines()), 1)  # the base checkout is cleaned up
+
+    def test_partial_base_scan_is_reported(self):
+        def osv_partial_on_base(cmd, cwd, ok_codes=(0, 1), on_stderr=None):
+            if on_stderr and cwd != self.root:
+                on_stderr("failed resolution for requirements.txt")
+            return {}
+        with mock.patch.object(scan, "run_json", osv_partial_on_base):
+            status = scan.run_all(self.root, scan_images=False, base="main")[1]
+        self.assertEqual(status["osv-scanner"], "ok")
+        self.assertTrue(status["osv-scanner (base)"].startswith("partial: "))
+
+    def test_failed_base_scan_is_unknown_not_added_by_the_branch(self):
+        real = scan.run_gitleaks
+
+        def broken_on_base(root, *args):
+            if root != self.root:
+                raise RuntimeError("boom")
+            return real(root, *args)
+        self.write({"new.env": "SECRET 3\n"})
+        with mock.patch.object(scan, "run_gitleaks", broken_on_base):
+            findings, status = scan.run_all(self.root, scan_images=False, base="main")
+        self.assertEqual({f["origin"] for f in findings if f["location"] == "new.env:1"}, {"unknown"})
+        self.assertEqual(status["gitleaks (base)"], "error: boom")
+
+    def test_dependency_folders_and_nested_worktrees_are_left_out_but_tracked_files_are_not(self):
+        self.commit("tracked build", {"build/deploy.env": "SECRET 6\n"})
+        self.write({"node_modules/x/a.env": "SECRET 7\n"})
+        git(self.root, "worktree", "add", "-q", "--detach", "wt")
+        findings, status = scan.run_all(self.root, scan_images=False)
+        self.assertEqual(sorted({scan.file_of(f).split(":")[0] for f in findings}),
+                         ["build/deploy.env", "deleted.env", "kept.env"])
+        self.assertTrue(status["skipped folders"].startswith("3 results"))  # node_modules, wt/kept, wt/build
+
+    def test_unknown_base_stops_with_one_line(self):
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(scan.main([self.root, "--base", "nope"]), 1)
+        self.assertIn("--base nope: no common commit", err.getvalue())
+
+
+class TestGitleaksRun(unittest.TestCase):
+    def test_two_redacted_secrets_in_one_file_stay_apart(self):
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "a.env").write_text("A=one\nB=two\n")
+            a, b = scan.parse_gitleaks([{"RuleID": "r", "File": "a.env", "StartLine": n, "EndLine": n, "Match": "REDACTED"}
+                                        for n in (1, 2)], root)
+        self.assertNotEqual(a["fingerprint"], b["fingerprint"])
+
+    def test_git_failure_with_exit_0_is_an_error(self):
+        proc = mock.Mock(returncode=0, stderr="3:09PM ERR [git] fatal: bad object")
+        with mock.patch.object(scan.subprocess, "run", return_value=proc):
+            with self.assertRaisesRegex(RuntimeError, "bad object"):
+                scan.run_gitleaks("/r", "git", ".")
+
+
+class TestSemgrepPartial(unittest.TestCase):
+    def test_files_semgrep_could_not_analyze_are_named(self):
+        data = {"results": [], "errors": [{"path": "big.js", "message": "Timeout"}]}
+        with mock.patch.object(scan.shutil, "which", lambda name: name if name == "semgrep" else None), \
+                mock.patch.object(scan, "run_json", return_value=data):
+            self.assertEqual(scan.scan_files("/r")[1]["semgrep"], "partial: 1 files not fully analyzed: big.js")
+
+
+class TestOsvPartial(unittest.TestCase):
+    def test_failed_lookup_of_indirect_dependencies_is_partial(self):
+        proc = mock.Mock(returncode=1, stdout="{}", stderr="Scanning dir .\nfailed resolution for requirements.txt: 403\n")
+        with mock.patch.object(scan.shutil, "which", lambda name: name if name == "osv-scanner" else None), \
+                mock.patch.object(scan.subprocess, "run", return_value=proc):
+            status = scan.scan_files("/r")[1]["osv-scanner"]
+        self.assertTrue(status.startswith("partial: "), status)
+        self.assertIn("failed resolution for requirements.txt", status)
+
+
+class TestReview(unittest.TestCase):
+    def setUp(self):
+        self.review = {"answers": {q: "ok: checked app.py" for q in scan.REVIEW_QUESTIONS},
+                       "findings": [{"question": "data-ownership", "file": "app.py", "line": 7, "symbol": "get_invoice",
+                                     "severity": "high", "title": "Any user can read any invoice",
+                                     "description": "d", "fix": "Filter by owner"}]}
+
+    def add(self, *reviews):
+        """findings.json after adding each review in turn, with the last exit code and stderr."""
+        scanned = scan.finding(fingerprint="vulnfp1", severity="low", category="code", location="b.py:1")
+        scanned["triage"] = "false_positive"
+        err = io.StringIO()
+        with tempfile.TemporaryDirectory() as root:
+            out = Path(root, ".security-scan")
+            out.mkdir()
+            (out / "findings.json").write_text(json.dumps({"findings": [scanned]}))
+            for review in reviews:
+                (out / "review.json").write_text(review if isinstance(review, str) else json.dumps(review))
+                with redirect_stdout(io.StringIO()), redirect_stderr(err):
+                    code = scan.main([root, "--add-review"])
+            return json.loads((out / "findings.json").read_text()), code, err.getvalue()
+
+    def test_adds_once_and_keeps_scanner_triage(self):
+        moved = json.loads(json.dumps(self.review))
+        moved["findings"][0]["line"] = 70
+        data, code, _ = self.add(self.review, moved)
+        self.assertEqual(code, 0)
+        self.assertEqual([(f["category"], f["triage"], f["location"]) for f in data["findings"]],
+                         [("manual", "confirmed", "app.py:70"), ("code", "false_positive", "b.py:1")])
+        self.assertEqual(data["findings"][0]["fingerprint"], scan.parse_review(self.review)[0]["fingerprint"])
+        self.assertEqual(set(data["manual_review"]), set(scan.REVIEW_QUESTIONS))
+
+    def test_incomplete_review_is_reported_and_changes_nothing(self):
+        del self.review["answers"]["rate-limits"]
+        self.review["findings"] += [dict(self.review["findings"][0]), {"question": "nope", "severity": "urgent", "origin": "main"}, "x"]
+        data, code, err = self.add(self.review)
+        self.assertEqual((code, len(data["findings"])), (1, 1))
+        for text in ("rate-limits has no answer", "finding 1: same question, file and symbol",
+                     "finding 2: missing file, symbol, title, description, fix", "finding 2: question 'nope'",
+                     "finding 2: severity 'urgent'", "finding 2: origin 'main'", "finding 3: not an object"):
+            self.assertIn(text, err)
+        self.assertIn("cannot read", self.add("{not json")[2])
+
+    def test_findings_damaged_in_triage_are_reported_not_crashed(self):
+        self.assertEqual(scan.triage_problems({}), ['top level must be {"findings": [...]}'])
+        ok = scan.finding(fingerprint="vulnfp1", severity="low", category="code", location="b.py:1")
+        self.assertEqual(scan.triage_problems({"findings": [ok]}), [])
+        with tempfile.TemporaryDirectory() as root:
+            Path(root, "review.json").write_text(json.dumps(self.review))
+            Path(root, "findings.json").write_text(json.dumps({"findings": [{"severity": "High"}, "x"]}))
+            err = io.StringIO()
+            with redirect_stderr(err):
+                self.assertEqual(scan.main([root, "--out", root, "--add-review"]), 1)
+        for text in ("findings.json is damaged", "finding 0: missing fingerprint, category, location, other_locations",
+                     "finding 0: severity 'High'", "finding 1: not an object"):
+            self.assertIn(text, err.getvalue())
 
 
 class TestMain(unittest.TestCase):
