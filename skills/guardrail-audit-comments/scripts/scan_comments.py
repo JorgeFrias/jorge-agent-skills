@@ -157,7 +157,7 @@ def scan(root, globs, max_block, context=None):
     return items, count, skipped
 
 
-def write_batches(root):
+def write_batches(root, by_diff):
     """Split what needs judgment into files small enough for one reviewer each."""
     items = json.loads((root / ".guardrails/scan_comments.json").read_text(encoding="utf-8"))["items"]
     items = [i for i in items if i["category"] in ("unjudged-comment", "long-comment")]
@@ -167,7 +167,8 @@ def write_batches(root):
         old.unlink()
     batches = [items[n:n + BATCH] for n in range(0, len(items), BATCH)]
     for n, batch in enumerate(batches, start=1):
-        text = "\n".join(f"=== {i['id']} {i['file']}:{i['line']}\n{i['context']}\n" for i in batch)
+        text = f"Report redundant comments: {'yes' if by_diff else 'no'}\n\n"  # old files keep theirs: no noisy diffs
+        text += "\n".join(f"=== {i['id']} {i['file']}:{i['line']}\n{i['context']}\n" for i in batch)
         (folder / f"batch-{n:03d}.md").write_text(text, encoding="utf-8")
     print(f"{len(items)} comments to judge in {len(batches)} batches -> .guardrails/review/")
 
@@ -186,7 +187,7 @@ def main(argv=None):
     code = finish(args, TOOL, "CMT", root, *scan(root, args.globs, args.max_block, args.context if args.review else None),
                   covers=lambda rule: args.review or rule != REVIEW_RULE)
     if args.review and not (args.prune_baseline or args.accept):
-        write_batches(root)
+        write_batches(root, bool(args.base or args.git_diff))
     return code
 
 

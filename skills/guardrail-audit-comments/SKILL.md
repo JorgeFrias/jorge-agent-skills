@@ -46,6 +46,8 @@ Many excuses use no telltale word: "callers already check this", "keep in sync w
 
 Confirmed ones join the suppressions and justifications in Step 3, with their rubric code. The rest are good comments: leave them alone, and don't list them.
 
+**Redundant comments** only repeat the code (`// increment the counter`). The reviewers report them only when the scan covered a branch or uncommitted work, so they are removed from lines the branch changed and never from old code. Read each one, drop any that adds something, and put the rest in one group of severity `low`.
+
 ## Step 3: Group by root cause
 
 Read the code around each item, not only the comment. Then:
@@ -57,8 +59,12 @@ Read the code around each item, not only the comment. Then:
 | Outcome | When |
 |---|---|
 | **Fix** the cause and remove the comment | The default |
+| **Correct** the wrong side | The comment and the code disagree (`untrue`). Find out which is right first |
+| **Delete** only the comment | It is commented-out code, or redundant on a line the branch changed |
 | **Check**: replace the comment with a type, lint rule or test | The comment tells people what not to do |
 | **Keep** | Rare: an external API's quirk, a concurrency invariant, or a suppression of a proven tool bug with a link to it |
+
+**A comment that excuses a problem is only removed in the commit that fixes the problem.** If the fix is not approved or doesn't work out, the comment stays: it is the only warning a reader has.
 
 ## Step 4: Get the groups approved
 
@@ -79,12 +85,14 @@ Start one subagent per approved group, each in its own worktree and branch, star
 GOAL: remove the cause of <group>, then the comments
 ITEMS: <id, path:line and excerpt of each>
 ROOT CAUSE: <what you found, and how sure you are>
-OUTCOME: fix | check | keep. If the code says otherwise, stop and report why.
+OUTCOME: fix | correct | delete | check | keep. If the code says otherwise, stop and report why.
 VERIFY: <the repo's lint, type-check and test commands>
 APPROVED: <what the user agreed to, including push and pull request: yes or no>
 LIMITS: only these items. If the fix changes a public signature or return value, stop with needs-owner. No new suppression, no reworded excuse. Don't edit .agent-checks/baseline.json.
 RETURN: STATUS done | blocked | needs-owner; branch; root cause as fixed; before and after snippet; commands run and their result
 ```
+
+Run the redundant group last, on the branch that was scanned or on top of the fixes, so it doesn't conflict with them. Its diff may only delete comments.
 
 Groups that touch the same files run one after another. The rest can run in parallel.
 
@@ -151,6 +159,7 @@ This updates `.agent-checks/baseline.json`, which is meant to be committed, so t
 | A sub-task reports `needs-owner` | Ask the user its question, then continue that sub-task. Let the others run on. |
 | A finished sub-task's worktree is still there | Its branch is safe. Remove the folder with `git worktree remove <path>`, or give the user that command. Never add the folder to a commit. |
 | The small-model subagent is missing or fails, or its report names no commands | Run the lint, type and test commands yourself. For Step 2, judge the batches yourself, one at a time. |
+| A reviewer reports hundreds of `redundant` comments in old code | The scan had no `--base` or `--git-diff`. Ignore them, and don't delete any. |
 | A reviewer's `judged` count is wrong twice | Judge that batch yourself. |
 | `--write-baseline with --review would accept every comment unread` | Drop `--review`. To keep one judged comment, use `--accept` with `--review`. |
 | No subagent tool, or worktrees don't work here | Do the groups yourself, one branch at a time, with the same packet as your brief. |

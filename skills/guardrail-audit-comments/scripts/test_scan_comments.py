@@ -159,6 +159,13 @@ class CommandTest(unittest.TestCase):
             return [i["excerpt"] for i in json.loads(self.run_main(*args)[1])["items"]]
 
         self.assertEqual(excerpts("--git-diff"), ["// HACK untracked"])
+        self.run_main("--review", "--base", "main")
+        batch = (self.root / ".guardrails/review/batch-001.md")
+        self.assertFalse(batch.exists())  # nothing left to judge
+        self.write("new.js", "// add one\nx += 1\n")
+        self.run_main("--review", "--base", "main")
+        self.assertIn("Report redundant comments: yes", batch.read_text(encoding="utf-8"))
+        (self.root / "new.js").write_text("// HACK untracked\n", encoding="utf-8")
         self.assertEqual(excerpts("--base", "main"), ["// HACK committed", "// HACK untracked"])
         with self.assertRaisesRegex(ScanError, "fetch-depth"):
             self.run_main("--base", "nope")
@@ -180,7 +187,7 @@ class CommandTest(unittest.TestCase):
         folder = self.root / ".guardrails/review"
         self.assertEqual(sorted(p.name for p in folder.iterdir()), ["batch-001.md", "batch-002.md"])
         first = (folder / "batch-001.md").read_text(encoding="utf-8")
-        self.assertTrue(first.startswith("=== CMT-001 a.js:3\n      2 two\n>     3 run(); // callers check this\n      4 four\n\n==="))
+        self.assertTrue(first.startswith("Report redundant comments: no\n\n=== CMT-001 a.js:3\n      2 two\n>     3 run(); // callers check this\n      4 four\n\n==="))
         self.assertEqual(first.count("=== "), 40)
 
     def test_long_comments_are_judged_too_and_shown_cut(self):
