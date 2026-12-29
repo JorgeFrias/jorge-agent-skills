@@ -2,13 +2,15 @@
 """
 scan.py
 
-Runs semgrep (code), osv-scanner (dependencies), gitleaks (secrets) and trivy (Dockerfile/compose config and the
+Runs semgrep (code), osv-scanner (dependencies), gitleaks (secrets, in files and git history) and trivy (Dockerfile/compose config and the
 base/service images they reference) over a repository, and normalizes everything into one findings.json with a
 stable fingerprint per finding, plus a readable report.md. Dependency-free Python 3; the scanners are external CLIs.
 
     python3 scan.py <root>                 # scan, write <root>/.security-scan/{findings.json,report.md}
     python3 scan.py <root> --check         # preflight only: which tools are installed, how to install the rest
     python3 scan.py <root> --no-images     # skip pulling and scanning referenced container images
+    python3 scan.py <root> --base main     # also mark each finding as added by the branch or already there
+    python3 scan.py <root> --add-review    # add the manual review in .security-scan/review.json to findings.json
 """
 
 import argparse
@@ -34,6 +36,10 @@ SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "vendor", "Pods", "build",
              ".build", "target", ".security-scan", "__pycache__"}
 SECRET_WORDS = re.compile(r"secret|password|passwd|token|api[-_]?key|credential|private[-_]?key", re.I)
 TIMEOUT = 900
+SEMGREP_PACKS = ["default", "owasp-top-ten", "secrets", "sql-injection", "jwt", "python", "flask", "java", "swift",
+                 "typescript", "react", "nextjs", "dockerfile", "github-actions"]  # semgrep only runs the rules for languages it finds
+REVIEW_QUESTIONS = ["data-ownership", "paid-features", "token-verification", "access-revocation", "rate-limits"]
+REVIEW_FIELDS = ["question", "file", "symbol", "severity", "title", "description", "fix"]
 
 
 # ---------- shared helpers ----------
@@ -71,12 +77,29 @@ def version_key(v):
     return tuple(int(n) for n in re.findall(r"\d+", v or ""))
 
 
-def read_snippet(root, path, start, end):
+def line_range(text, start, end):
+    return "\n".join(text.splitlines()[max(start - 1, 0):max(end, start)])
+
+
+def read_text(root, path):
     try:
-        lines = (Path(root) / path).read_text(encoding="utf-8", errors="replace").splitlines()
+        return (Path(root) / path).read_text(encoding="utf-8", errors="replace")
     except OSError:
         return ""
-    return "\n".join(lines[max(start - 1, 0):max(end, start)])[:600]
+
+
+def read_snippet(root, path, start, end):
+    return line_range(read_text(root, path), start, end)[:600]
+
+
+def git(root, *args):
+    """stdout of a git command, or None when it fails (not a repository, unknown ref, git missing)."""
+    try:
+        proc = subprocess.run(["git", *args], cwd=root, capture_output=True, text=True, encoding="utf-8",
+                              errors="replace", timeout=TIMEOUT)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
 
 
 def redact(text):
@@ -162,15 +185,26 @@ def parse_osv(data, root):
 
 
 def parse_gitleaks(data, root):
-    return [finding(
-        fingerprint=fingerprint("gitleaks", f["RuleID"], posix(f["File"]), hashlib.sha256(f.get("Match", "").encode()).hexdigest()),
-        severity="high", category="secret", tool="gitleaks", rule_id=f["RuleID"],
-        title=f"Hardcoded secret ({f['RuleID']}) in {posix(f['File'])}",
-        location=f"{posix(f['File'])}:{f.get('StartLine', 0)}",
-        description=f"{f.get('Description', 'Secret')} committed to the repository. The value is not shown here.",
-        fix="Revoke and rotate the secret first, then move it to a secret store or environment variable, "
-            "and purge it from git history if the repository is shared.",
-    ) for f in (data or [])]
+    """Findings from `gitleaks dir`, or from `gitleaks git` when an entry has a Commit."""
+    out = []
+    for f in data or []:
+        path, start, commit = posix(f["File"]), f.get("StartLine", 0), f.get("Commit") or ""
+        text = (git(root, "show", f"{commit}:./{path}") or "") if commit else read_text(root, path)
+        # --redact blanks Match, so hash the source lines: otherwise two secrets in one file share a fingerprint
+        source = " ".join(line_range(text, start, f.get("EndLine") or start).split()) or f.get("Match", "")
+        out.append(finding(
+            fingerprint=fingerprint("gitleaks", f["RuleID"], path, hashlib.sha256(source.encode()).hexdigest()),
+            severity="high", category="secret", tool="gitleaks", rule_id=f["RuleID"],
+            title=f"Hardcoded secret ({f['RuleID']}) in {path}" + (" (git history)" if commit else ""),
+            location=f"{path}:{start}" + (f" (commit {commit[:12]})" if commit else ""),
+            description=f"{f.get('Description', 'Secret')} "
+                        + ("in the git history, where deleting the file does not remove it." if commit else "in a file.")
+                        + " The value is not shown here.",
+            fix="Revoke and rotate the secret first, then move it to a secret store or environment variable, "
+                "and purge it from git history if the repository is shared.",
+            **({"commit": commit} if commit else {}),
+        ))
+    return out
 
 
 def parse_trivy_config(data, root):
@@ -261,64 +295,221 @@ def referenced_images(root):
 def run_json(cmd, cwd, ok_codes=(0, 1)):
     proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT)
     if proc.returncode not in ok_codes:
-        raise RuntimeError(f"exit {proc.returncode}: {proc.stderr.strip()[-400:]}")
+        message = proc.stderr.strip()
+        if not message:  # semgrep --quiet reports its errors only in the JSON
+            try:
+                message = "; ".join(e.get("message", "") for e in json.loads(proc.stdout)["errors"])
+            except (ValueError, KeyError, TypeError):
+                message = "no error message"
+        raise RuntimeError(f"exit {proc.returncode}: {message[-400:]}")
     return json.loads(proc.stdout) if proc.stdout.strip() else {}
 
 
-def run_all(root, scan_images):
-    findings, status = [], {}
+def run_gitleaks(root, *args):
+    with tempfile.TemporaryDirectory() as tmp:
+        report = Path(tmp) / "gitleaks.json"
+        proc = subprocess.run(["gitleaks", *args, "--report-format", "json", "--report-path", str(report),
+                               "--redact", "--no-banner", "--no-color", "--exit-code", "0"], cwd=root,
+                              capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT)
+        # `gitleaks git` exits 0 with an empty report when git fails, which would read as "no secrets"
+        if proc.returncode or " ERR " in proc.stderr:
+            raise RuntimeError(f"exit {proc.returncode}: {proc.stderr.strip()[-400:]}")
+        return parse_gitleaks(json.loads(report.read_text(encoding="utf-8") or "[]"), root)
 
-    def step(name, fn):
-        if not shutil.which(name.split(":")[0]):
-            status[name] = f"skipped: not installed ({TOOLS[name.split(':')[0]]})"
-            return
-        try:
-            findings.extend(fn())
-            status[name] = "ok"
-        except Exception as e:  # one broken scanner must not hide the others' results
-            status[name] = f"error: {e}"
 
-    step("semgrep", lambda: parse_semgrep(run_json(
-        ["semgrep", "scan", "--config", "p/default", "--json", "--metrics", "off", "--quiet", "."], root), root))
-    step("osv-scanner", lambda: parse_osv(run_json(
+def run_step(status, name, fn):
+    """Run one check and record its status. fn may set status[name] itself when it only covered part of the input."""
+    tool = name.split(":")[0]
+    if not shutil.which(tool):
+        status[name] = f"skipped: not installed ({TOOLS[tool]})"
+        return []
+    try:
+        found = fn()
+        status.setdefault(name, "ok")
+        return found
+    except Exception as e:  # one broken scanner must not hide the others' results
+        status[name] = f"error: {e}"
+        return []
+
+
+def file_of(f):
+    return re.sub(r":\d+$", "", f["location"])
+
+
+def skip_rule(root):
+    """Paths not to report: other worktrees inside root, and untracked files in dependency or build folders.
+    A tracked file is always reported, even in a folder called build/ or vendor/."""
+    tracked = set((git(root, "ls-files", "-z") or "").split("\0"))
+    nested = []
+    for line in (git(root, "worktree", "list", "--porcelain") or "").splitlines():
+        if line.startswith("worktree "):
+            path = Path(line[len("worktree "):]).resolve()
+            if Path(root).resolve() in path.parents:
+                nested.append(path.relative_to(Path(root).resolve()).as_posix() + "/")
+    return lambda path: path.startswith(tuple(nested)) or \
+        (path not in tracked and not SKIP_DIRS.isdisjoint(path.split("/")[:-1]))
+
+
+def scan_files(root):
+    """The checks that read only the files under root, so they can also run on a checkout of the base commit."""
+    status = {}
+
+    def semgrep():
+        packs = [arg for p in SEMGREP_PACKS for arg in ("--config", f"p/{p}")]
+        data = run_json(["semgrep", "scan", *packs, "--json", "--metrics", "off", "--quiet", "."], root)
+        files = {posix(e["path"]) for e in data.get("errors", []) if e.get("path")}
+        if files:
+            status["semgrep"] = f"partial: {len(files)} files not fully analyzed: {', '.join(sorted(files)[:10])}"
+        return parse_semgrep(data, root)
+
+    findings = run_step(status, "semgrep", semgrep)
+    findings += run_step(status, "osv-scanner", lambda: parse_osv(run_json(
         ["osv-scanner", "scan", "source", "-r", "--format", "json", "."], root, (0, 1, 128)), root))
-
-    def gitleaks():
-        with tempfile.TemporaryDirectory() as tmp:
-            report = Path(tmp) / "gitleaks.json"
-            subprocess.run(["gitleaks", "dir", ".", "--report-format", "json", "--report-path", str(report),
-                            "--redact", "--no-banner", "--exit-code", "0"], cwd=root, capture_output=True,
-                           text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT, check=True)
-            return parse_gitleaks(json.loads(report.read_text(encoding="utf-8") or "[]"), root)
-    step("gitleaks", gitleaks)
-    step("trivy:config", lambda: parse_trivy_config(run_json(
+    findings += run_step(status, "gitleaks", lambda: run_gitleaks(root, "dir", "."))
+    findings += run_step(status, "trivy:config", lambda: parse_trivy_config(run_json(
         ["trivy", "config", "--format", "json", "--quiet", "--exit-code", "0", "."], root), root))
+    skip = skip_rule(root)
+    kept = [f for f in findings if not skip(file_of(f))]
+    if len(kept) < len(findings):
+        status["skipped folders"] = f"{len(findings) - len(kept)} results in dependency, build or worktree folders left out"
+    return kept, status
+
+
+def run_all(root, scan_images, base=None):
+    findings, status = scan_files(root)
+
+    def history():
+        if git(root, "rev-parse", "HEAD") is None:
+            status["gitleaks:history"] = "skipped: not a git repository, or it has no commits"
+            return []
+        if (git(root, "rev-parse", "--is-shallow-repository") or "").strip() == "true":
+            status["gitleaks:history"] = "partial: shallow clone, older commits not scanned (git fetch --unshallow)"
+        return run_gitleaks(root, "git", ".", "--log-opts=--relative HEAD")
+    findings += run_step(status, "gitleaks:history", history)
 
     if scan_images:
+        skip = skip_rule(root)
         for image, used_in in referenced_images(root).items():
-            step_name = f"trivy:image {image}"
-            if not shutil.which("trivy"):
-                status[step_name] = f"skipped: not installed ({TOOLS['trivy']})"
-                continue
-            try:
-                findings.extend(parse_trivy_image(run_json(
+            used_in = [p for p in used_in if not skip(p)]
+            if used_in:
+                findings += run_step(status, f"trivy:image {image}", lambda: parse_trivy_image(run_json(
                     ["trivy", "image", "--format", "json", "--quiet", "--scanners", "vuln", "--exit-code", "0", image],
                     root), image, used_in))
-                status[step_name] = "ok"
-            except Exception as e:
-                status[step_name] = f"error: {e}"
+    if base:
+        set_origins(findings, status, root, base)
     return merge(findings), status
 
 
+def set_origins(findings, status, root, base):
+    """Scan a clean checkout of the base commit with the same tools, and set each finding's origin:
+    branch, existing, ignored-file (git ignores the file, so no branch added it) or unknown (the base scan failed)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tree = Path(tmp).resolve() / "base"
+        # no hooks: a post-checkout hook would run the project's own code
+        if git(root, "-c", f"core.hooksPath={os.devnull}", "worktree", "add", "--detach", str(tree), base) is None:
+            status["base comparison"] = f"error: could not check out {base}"
+            for f in findings:
+                f["origin"] = "unknown"
+            return
+        try:
+            base_root = tree / (git(root, "rev-parse", "--show-prefix") or "").strip()
+            base_root.mkdir(parents=True, exist_ok=True)  # root may be a subfolder the base doesn't have
+            base_findings, base_status = scan_files(str(base_root))
+            base_images = referenced_images(base_root)
+        finally:
+            git(root, "worktree", "remove", "--force", str(tree))
+    known = {f["fingerprint"] for f in base_findings}
+    failed = {k for k, v in base_status.items() if v.startswith("error")}
+    status.update({f"{k} (base)": v for k, v in base_status.items() if k in failed})
+    new_commits = set((git(root, "rev-list", f"{base}..HEAD") or "").split())
+    for f in findings:
+        if f["category"] == "container-image":
+            f["origin"] = "existing" if f["rule_id"] in base_images else "branch"
+        elif f.get("commit"):
+            f["origin"] = "branch" if f["commit"] in new_commits else "existing"
+        elif f["fingerprint"] in known:
+            f["origin"] = "existing"
+        elif ("trivy:config" if f["tool"] == "trivy" else f["tool"]) in failed:
+            f["origin"] = "unknown"
+        else:
+            f["origin"] = "branch" if git(root, "check-ignore", "-q", file_of(f)) is None else "ignored-file"
+
+
 def merge(findings):
-    """Same fingerprint twice (identical snippet repeated in a file) becomes one finding with extra locations."""
+    """Same fingerprint twice (a repeated snippet, or a secret in a file and in history) becomes one finding with
+    extra locations. It counts as existing if any copy of it was."""
     by_fp = {}
     for f in findings:
-        if f["fingerprint"] in by_fp:
-            by_fp[f["fingerprint"]]["other_locations"].append(f["location"])
-        else:
-            by_fp[f["fingerprint"]] = f
+        first = by_fp.setdefault(f["fingerprint"], f)
+        if f["location"] not in [first["location"], *first["other_locations"]]:
+            first["other_locations"].append(f["location"])
+        if f.get("origin") == "existing":
+            first["origin"] = "existing"
     return sorted(by_fp.values(), key=lambda f: (SEVERITIES.index(f["severity"]), f["category"], f["location"]))
+
+
+# ---------- manual review ----------
+
+def review_problems(review):
+    """What is wrong with review.json, one line each. Every question needs an answer, so none is skipped silently."""
+    if not isinstance(review, dict) or not isinstance(review.get("answers"), dict) \
+            or not isinstance(review.get("findings"), list):
+        return ['top level must be {"answers": {...}, "findings": [...]}']
+    seen = set()
+    out = [f"answers: {q} has no answer" for q in REVIEW_QUESTIONS
+           if not isinstance(review["answers"].get(q), str) or not review["answers"][q].strip()]
+    for i, f in enumerate(review["findings"]):
+        if not isinstance(f, dict):
+            out.append(f"finding {i}: not an object")
+            continue
+        missing = [k for k in REVIEW_FIELDS if not isinstance(f.get(k), str) or not f[k].strip()]
+        if missing:
+            out.append(f"finding {i}: missing {', '.join(missing)}")
+        if "question" not in missing and f["question"] not in REVIEW_QUESTIONS:
+            out.append(f"finding {i}: question {f['question']!r} is not one of {', '.join(REVIEW_QUESTIONS)}")
+        if "severity" not in missing and f["severity"] not in SEVERITIES:
+            out.append(f"finding {i}: severity {f['severity']!r} is not one of {', '.join(SEVERITIES)}")
+        key = (f.get("question"), f.get("file"), f.get("symbol"))
+        if not missing and key in seen:  # the same fingerprint would drop the second one
+            out.append(f"finding {i}: same question, file and symbol as an earlier finding, combine them")
+        elif not missing:
+            seen.add(key)
+    return out
+
+
+def parse_review(review):
+    out = []
+    for f in review["findings"]:
+        path = posix(f["file"])
+        out.append(dict(finding(
+            fingerprint=fingerprint("manual", f["question"], path, f["symbol"]),
+            severity=f["severity"], category="manual", tool="manual-review", rule_id=f["question"], title=f["title"],
+            location=f"{path}:{f['line']}" if f.get("line") else path, description=f["description"], fix=f["fix"],
+            **({"origin": f["origin"]} if f.get("origin") else {}),
+        ), triage="confirmed"))
+    return out
+
+
+def add_review(out):
+    """Put review.json into findings.json, replacing an earlier review. Scanner findings and their triage stay."""
+    loaded = []
+    for name in ("findings.json", "review.json"):
+        try:
+            loaded.append(json.loads((out / name).read_text(encoding="utf-8")))
+        except (OSError, ValueError) as e:
+            print(f"cannot read {out / name}: {e}", file=sys.stderr)
+            return 1
+    result, review = loaded
+    bad = review_problems(review)
+    if bad:
+        print("review.json is not complete:\n" + "\n".join(bad), file=sys.stderr)
+        return 1
+    added = parse_review(review)
+    result["findings"] = merge([f for f in result["findings"] if f["category"] != "manual"] + added)
+    result["manual_review"] = {q: review["answers"][q] for q in REVIEW_QUESTIONS}
+    (out / "findings.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+    print(f"{len({f['fingerprint'] for f in added})} manual findings -> {out}/findings.json")
+    return 0
 
 
 # ---------- output ----------
@@ -326,6 +517,8 @@ def merge(findings):
 def report_md(result):
     fs = result["findings"]
     lines = [f"# Vulnerability scan: {result['root']}", "", f"Generated {result['generated_at']}", "",
+             f"Commit: {result['commit'] or 'none (not a git repository)'}"
+             + (", plus uncommitted changes" if result["uncommitted_changes"] else ""), "",
              "## Tools", "", "| Check | Status |", "|---|---|"]
     lines += [f"| {k} | {v} |" for k, v in result["tools"].items()]
     lines += ["", "## Summary", "", "| Severity | Count |", "|---|---|"]
@@ -335,6 +528,7 @@ def report_md(result):
         lines += [f"### [{f['severity'].upper()}] {f['title']}", "",
                   f"- **Where:** `{f['location']}`" + (f" (+{len(f['other_locations'])} more)" if f["other_locations"] else ""),
                   f"- **Tool:** {f['tool']} `{f['rule_id']}`", f"- **Fingerprint:** `{f['fingerprint']}`",
+                  *([f"- **Origin:** {f['origin']}"] if f.get("origin") else []),
                   f"- **Triage:** {f['triage']}", "", f["description"], "", f"**Fix:** {f['fix']}", ""]
     return "\n".join(lines)
 
@@ -348,6 +542,8 @@ def main(argv=None):
     ap.add_argument("root")
     ap.add_argument("--check", action="store_true", help="preflight only")
     ap.add_argument("--no-images", action="store_true", help="do not pull and scan referenced container images")
+    ap.add_argument("--base", help="branch or commit to compare with: marks each finding as added by the branch or existing")
+    ap.add_argument("--add-review", action="store_true", help="add review.json from the output dir to findings.json")
     ap.add_argument("--out", help="output dir (default <root>/.security-scan)")
     args = ap.parse_args(argv)
     root = str(Path(args.root).resolve())
@@ -358,10 +554,23 @@ def main(argv=None):
             print(f"{'ok     ' if ok else 'MISSING'} {t}" + ("" if ok else f"   -> {TOOLS[t]}"))
         return 0 if all(tools.values()) else 1
 
-    findings, status = run_all(root, not args.no_images)
-    result = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "root": root,
-              "tools": status, "findings": findings}
     out = Path(args.out) if args.out else Path(root) / ".security-scan"
+    if args.add_review:
+        return add_review(out)
+
+    commit = (git(root, "rev-parse", "HEAD") or "").strip() or None
+    base = None
+    if args.base:
+        base = (git(root, "merge-base", args.base, "HEAD") or "").strip()
+        if not base:
+            print(f"--base {args.base}: no common commit with HEAD (unknown ref, shallow clone or not a git repository)",
+                  file=sys.stderr)
+            return 1
+    dirty = bool(commit and git(root, "status", "--porcelain"))
+    findings, status = run_all(root, not args.no_images, base)
+    result = {"generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"), "root": root,
+              "commit": commit, "uncommitted_changes": dirty, "base_commit": base,
+              "tools": status, "findings": findings}
     out.mkdir(parents=True, exist_ok=True)
     (out / ".gitignore").write_text("*\n", encoding="utf-8")  # keep scan output out of git without touching the repo's .gitignore
     (out / "findings.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -369,6 +578,10 @@ def main(argv=None):
 
     counts = ", ".join(f"{sum(1 for f in findings if f['severity'] == s)} {s}" for s in SEVERITIES)
     print(f"{len(findings)} findings ({counts}) -> {out}/findings.json")
+    print(f"  commit: {commit or 'none'}" + (" plus uncommitted changes" if dirty else ""))
+    if base:
+        origins = [f["origin"] for f in findings]
+        print(f"  against {base[:12]}: " + ", ".join(f"{origins.count(o)} {o}" for o in dict.fromkeys(origins)))
     for k, v in status.items():
         if v != "ok":
             print(f"  {k}: {v}")

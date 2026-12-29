@@ -47,7 +47,7 @@ Names follow `<domain>-<category>[-<specialization>]`, so with the plugin, typin
 | `code-refactor-srp-dry` | Finds long, complex and duplicated functions (Python, Swift, JS/TS), then splits them into single-purpose helpers without changing behavior. |
 | `code-analysis-test-coverage` | Finds untested functions, branches and failure modes, and proposes the tests to write. |
 | `code-analysis-structure` | Proposes a feature-folder layout from evidence (references, git co-change, names) for Swift, Python and Java; moves files on request. |
-| `code-analysis-security` | Scans code, dependencies, secrets and Docker files/images (semgrep, osv-scanner, gitleaks, trivy), triages the results, and can run on a schedule. |
+| `code-analysis-security` | Scans code, dependencies, secrets (files and git history) and Docker files/images (semgrep, osv-scanner, gitleaks, trivy), reviews access, payment and login logic by hand, triages the results, and can run on a schedule. |
 | `ticket-create-findings` | Files tickets for security findings in Jira, Trello or GitHub Issues, skipping any that already have one. |
 | `git-commit-message` | Writes a Conventional Commit message from the staged diff. |
 | `skill-review` | Reviews skills in any repo against this repo's rulebook (shape, steps, error recovery, tests, portability, report format), asks which rule groups apply there (say, Claude Code only), and fixes those. |
