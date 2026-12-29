@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Unit tests for scan_markdown.py: what is read as a rule, missing references, repeated rules and the line budget."""
 
+import contextlib
+import io
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -63,9 +66,23 @@ class ScanMarkdownTest(unittest.TestCase):
         self.assertEqual({f for f, _, _ in result}, names)
         self.assertEqual({f for f, _, _ in self.scan({}, globs=["README.md"])}, {"README.md"})
 
+    def run_main(self, *args):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            scan_markdown.main([str(self.root), *args])
+        return out.getvalue()
+
     def test_no_rule_files_is_said_out_loud(self):
         self.scan({"README.md": "x"})
-        self.assertEqual(self.skipped[0]["reason"], "no agent rule files found")
+        self.assertIn("skipped: all checks (no agent rule files found)", self.run_main("--save"))
+
+    def test_rule_kept_in_an_extra_file_survives_a_default_prune(self):
+        self.scan({"docs/style.md": "- never x\n", "AGENTS.md": "- never y\n"})
+        extra = ("--glob", "docs/*.md")
+        fingerprint = json.loads(self.run_main(*extra))["items"][0]["fingerprint"]
+        self.run_main(*extra, "--accept", fingerprint, "--reason", "judgment")
+        self.run_main("--prune-baseline")
+        self.assertEqual(json.loads(self.run_main(*extra))["total"], 0)
 
 
 if __name__ == "__main__":

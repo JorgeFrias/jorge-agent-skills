@@ -1,6 +1,6 @@
 # Running `.agent-checks/` in CI
 
-The checker is two plain Python files in the repository, so CI needs Python 3.10 or later and nothing else. It exits 1 on a violation that isn't in the baseline, and 2 if the rules file is broken.
+The checker is two plain Python files in the repository, so CI needs Python 3.10 or later and nothing else. With `--fail-on-findings` it exits 1 on a violation that isn't in the baseline (without the flag it only lists them), and 2 if the rules file is broken.
 
 ## GitHub Actions
 

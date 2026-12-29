@@ -160,8 +160,9 @@ def main(argv=None):
     ap = parser(__doc__, globs=True)
     ap.add_argument("--max-lines", type=int, default=150, help="line budget per file (default 150)")
     args = ap.parse_args(argv)
-    root = root_of(args)
-    return finish(args, TOOL, "MD", root, *scan(root, args.globs, args.max_lines))
+    root, wanted = root_of(args), matcher(args.globs or RULE_FILES)
+    return finish(args, TOOL, "MD", root, *scan(root, args.globs, args.max_lines),
+                  covers=lambda e: wanted(e["file"]))
 
 
 if __name__ == "__main__":

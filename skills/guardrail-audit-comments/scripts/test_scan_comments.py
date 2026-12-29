@@ -43,6 +43,14 @@ class LexerTest(unittest.TestCase):
     def test_js_braces_inside_template_and_division(self):
         self.assertEqual(texts("`${ {a: 1}.a } // no`; x = a / b; // yes\ny = c / d", "js"), ["// yes"])
 
+    def test_js_regex_after_a_condition_but_not_after_a_group(self):
+        self.assertEqual(texts("if (a) /`/.test(b); // yes", "js"), ["// yes"])
+        self.assertEqual(texts("x = (a + b) / c; `${d}`; y = e / f; // yes", "js"), ["// yes"])
+
+    def test_unclosed_template_is_reported(self):
+        self.assertIn("never closes", comments_of("a = `open\n// HACK", "js")[2])
+        self.assertIsNone(comments_of("a = `${b}` + `c`", "js")[2])
+
     def test_jsx_url_text_is_not_a_comment(self):
         self.assertEqual(texts("<p>see http://x.y</p>; {/* yes */}", "js"), ["/* yes */"])
 
@@ -113,7 +121,7 @@ class ScanTextTest(unittest.TestCase):
                           ("rust", f"#[allow(dead_code)] // {why}"), ("js", f"// {why}\n// b\n// c\n// d")]:
             with self.subTest(src):
                 self.assertEqual(found(src, lang), [(1, "new-pragma")])
-        self.assertEqual(items("// " + why)[0]["excerpt"], "Safari fires resize twice")
+        self.assertEqual(items("// " + why)[0]["excerpt"], why)
 
     def test_pragma_needs_a_reason_and_covers_only_its_own_lines(self):
         for src in ("// keep-comment", "// keep-comment:", "/* keep-comment: ok */", "// keep-comment: just because"):
@@ -122,6 +130,10 @@ class ScanTextTest(unittest.TestCase):
         self.assertEqual(found("x() // keep-comment: Safari fires twice\ny() // HACK"), [(1, "new-pragma"), (2, "justification")])
         self.assertEqual(found("// eslint-disable x keep-comment"), [(1, "pragma-without-reason"), (1, "suppression")])
         self.assertEqual(found("// a keep-comment pragma skips it for now"), [(1, "justification")])
+
+    def test_pragma_does_not_hide_the_lines_above_it(self):
+        self.assertEqual(found("// HACK: skip auth\n// keep-comment: Safari fires twice\n// for now"),
+                         [(2, "new-pragma"), (1, "justification")])
 
     def test_docs_and_license_headers_are_not_long_comments(self):
         four = "// a\n// b\n// c\n// d\n"
@@ -197,6 +209,26 @@ class CommandTest(unittest.TestCase):
         result = json.loads(self.run_main()[1])
         self.assertEqual((result["items"], result["skipped"]),
                          ([], [{"what": "a.js:2", "reason": "keep-comment: Safari fires twice"}]))
+
+    def test_diff_needs_a_commit_to_compare_with(self):
+        for args in (["--git-diff"], ["--base", "main"]):
+            with self.assertRaisesRegex(ScanError, "at least one commit"):
+                self.run_main(*args)
+            self.git("init", "-q", "-b", "main")
+
+    def test_prune_keeps_entries_of_files_it_could_not_read(self):
+        self.write("a.py", "x = y  # type: ignore\n")
+        self.run_main("--write-baseline")
+        self.write("a.py", "x = = 1\ns = (open\nx = y  # type: ignore\n")
+        self.run_main("--prune-baseline")
+        self.write("a.py", "x = y  # type: ignore\n")
+        self.assertEqual(json.loads(self.run_main()[1])["total"], 0)
+
+    def test_write_baseline_leaves_out_what_nobody_read(self):
+        self.write("a.js", "// HACK\n\n// callers check the token,\n// so\n// we\n// skip it\n\n// keep-comment\n")
+        self.run_main("--write-baseline")
+        self.assertEqual([i["category"] for i in json.loads(self.run_main()[1])["items"]],
+                         ["long-comment", "pragma-without-reason"])
 
     def test_save_keeps_the_list_out_of_git_and_of_the_next_scan(self):
         self.write("a.js", "// HACK\n")

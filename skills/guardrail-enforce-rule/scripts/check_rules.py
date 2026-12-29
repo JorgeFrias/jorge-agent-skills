@@ -34,6 +34,8 @@ def rule_problems(rule):
         out.append(f"unknown key(s) {', '.join(unknown)}")
     if rule.get("severity", "medium") not in SEVERITIES:
         out.append(f"severity must be one of {', '.join(SEVERITIES)}")
+    if any("\n" in line for k in LIST_KEYS if is_text_list(rule.get(k)) for line in rule[k]):
+        out.append("bad and good examples must be single lines, because files are matched line by line")
     if out:
         return out
     try:
@@ -104,7 +106,7 @@ def main(argv=None):
         if not rules:
             raise ScanError(f"no rule {args.rule!r} in {args.rules}")
     items, count, skipped = scan(root, rules)
-    return finish(args, TOOL, "CHK", root, items, count, skipped, covers=lambda rule: args.rule in (None, rule))
+    return finish(args, TOOL, "CHK", root, items, count, skipped, covers=lambda e: args.rule in (None, e["rule"]))
 
 
 if __name__ == "__main__":

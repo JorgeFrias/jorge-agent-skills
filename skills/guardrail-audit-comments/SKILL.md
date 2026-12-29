@@ -1,6 +1,6 @@
 ---
 name: guardrail-audit-comments
-description: Find comments that excuse bad practices. A script finds suppressions and HACK-style excuses; a model judges every other comment with its code. Then fix the causes in sub-tasks, remove the comments, and add checks so the same patterns can't return. Scans a whole repo or only a branch's changes. Python, JS/TS, Go, Rust, Java, C#, Swift.
+description: Find comments that excuse bad practices. A script finds suppressions and HACK-style excuses, a model judges the rest with their code. Then fix the causes in sub-tasks, remove the comments, and add checks so the same patterns can't return. Use for "audit our comments" or "find hacks", on a repo or a branch. Python, JS/TS, Go, Rust, Java, C#, Swift.
 ---
 
 # Audit Comments
@@ -32,9 +32,9 @@ It prints a summary and writes to `.guardrails/`, which ignores itself in git: t
 | `new-pragma` | `keep-comment: <reason>` on a line the branch changed. Show each one to the user | low |
 | `long-comment` | 4 or more comment lines in a row (`--max-block`). Also judged in Step 2 | low |
 
-API docs (`/** */`, `///`, docstrings) and license headers are only searched for the keywords.
+API docs (`/** */`, `///`) and license headers are only searched for the keywords. Python docstrings are not read.
 
-Check: the summary's `skipped` count. It includes the comments that existing `keep-comment` pragmas leave out; give their number in the report. Files with a syntax error are only partly read; name them in the report.
+Check: the summary's `skipped` count. It includes the comments that existing `keep-comment` pragmas leave out; give their number in the report. Files with a syntax error or an unclosed template are only partly read; name them in the report.
 
 **A whole repo can hold thousands of comments.** Over 10 batches, tell the user the number and agree on a first part: a folder (`--glob "src/ui/**"`), or only suppressions and justifications (`--save` instead of `--review`, then skip Step 2).
 
@@ -81,20 +81,25 @@ Say how many sub-tasks that makes, and ask which to run, and whether they may pu
 
 Always use sub-tasks, even for a small group: they keep each diff to one cause, and the reasoning out of this conversation.
 
-Start one subagent per approved group, each in its own worktree and branch, starting from the branch you scanned (in Claude Code, the `Agent` tool with `isolation: "worktree"`). Each gets only this:
+**First make sure the scanned code is committed.** A worktree only holds commits, so items from `--git-diff`, and uncommitted ones from `--base`, don't exist there. Ask the user to commit them, or fix those groups yourself in the working tree without a sub-task.
+
+**Keep** groups need no sub-task: go to Step 7.
+
+Start one subagent per remaining group, each in its own worktree and branch (in Claude Code, the `Agent` tool with `isolation: "worktree"`). Each gets only this:
 
 ```
 GOAL: remove the cause of <group>, then the comments
+START: <the commit that was scanned. Create your branch from it: `git switch -c <name> <commit>`>
 ITEMS: <id, path:line and excerpt of each>
 ROOT CAUSE: <what you found, and how sure you are>
-OUTCOME: fix | correct | delete | check | keep. If the code says otherwise, stop and report why.
+OUTCOME: fix | correct | delete | check. If the code says otherwise, stop and report why.
 VERIFY: <the repo's lint, type-check and test commands>
 APPROVED: <what the user agreed to, including push and pull request: yes or no>
 LIMITS: only these items. If the fix changes a public signature or return value, stop with needs-owner. No new suppression, no reworded excuse, no `keep-comment`: propose one in your report instead. Don't edit .agent-checks/baseline.json.
 RETURN: STATUS done | blocked | needs-owner; branch; root cause as fixed; before and after snippet; commands run and their result
 ```
 
-Run the redundant group last, on the branch that was scanned or on top of the fixes, so it doesn't conflict with them. Its diff may only delete comments.
+Run the redundant group last, on a new branch from the last fix, so it doesn't conflict with it. Its diff may only delete comments.
 
 Groups that touch the same files run one after another. The rest can run in parallel.
 
@@ -115,6 +120,7 @@ For each yes, prepare one `guardrail-enforce-rule` packet from what the sub-task
 
 ```
 GOAL: a check that stops <pattern> from coming back
+START: <the last commit of the fix branch, so the check doesn't flag code that is already fixed there>
 BAD: <path:line and the snippet before the fix>
 GOOD: <the snippet after the fix>
 ROOT CAUSE: <as fixed>
@@ -129,7 +135,7 @@ For the suppressions themselves, the linter often has the check already: ESLint 
 
 ## Step 7: Record what stays
 
-**One comment to keep: a pragma in the code.** Add `keep-comment: <reason>` to the comment, in the language's own comment syntax. It leaves out that comment and any suppression on the same lines:
+**One comment to keep: a pragma in the code.** Add `keep-comment: <reason>` to the comment, in the language's own comment syntax. It leaves out that comment, the comment lines directly below it, and any suppression on those lines. Comment lines above it are still audited:
 
 ```
 // keep-comment: Safari fires resize twice, https://example.com/bug/123
@@ -140,21 +146,21 @@ value = load()  # type: ignore[no-any-return]  # keep-comment: the vendor's stub
 - The reason says why the code can't be fixed. "Needed" or "false positive" is not a reason.
 - Good comments need none. It is for a comment the audit questions again and again.
 
-**Old debt in bulk: the baseline.** If the user agrees to leave the remaining items and only look at new ones from now on, do this once the fixes are merged, on a new branch from the updated base branch:
+**Old debt in bulk: the baseline.** It accepts every suppression and keyword excuse in the whole repo, also outside the folder you audited. It leaves out long comments and pragmas without a reason, because someone has to read those. Run the scan without `--review`, show the user the counts, and if they agree to accept them, do this once the fixes are merged, on a new branch from the updated base branch:
 
 ```bash
-python3 <skill-dir>/scripts/scan_comments.py --write-baseline   # accept everything the script flags now
+python3 <skill-dir>/scripts/scan_comments.py --write-baseline   # accept the suppressions and keyword excuses
 python3 <skill-dir>/scripts/scan_comments.py --prune-baseline   # later, after fixes: drop what is gone
 ```
 
-This updates `.agent-checks/baseline.json`, which is meant to be committed. Where a pragma can't go in the code, `--accept <fingerprint> --reason "<why>"` records a single item there (with `--review` if Step 2 found it).
+This updates `.agent-checks/baseline.json`, which is meant to be committed. Where a pragma can't go in the code, `--accept <fingerprint> --reason "<why>"` records an item there, with every identical line in the same file (with `--review` if Step 2 found it).
 
 ## Step 8: Report
 
 1. **Outcome:** comments judged, and items fixed, kept and left ("212 comments judged, 17 excused a problem: 14 fixed, 2 kept, 1 blocked; 2 new checks").
 2. **Scope:** what was scanned, files skipped, and any check that didn't run.
 3. **Open items**, most severe first: severity, `path:line`, why it matters, the fix.
-4. **Next step:** branches or pull requests to review, checks waiting for a yes. To file open items as tickets, `--format findings` prints the shape `ticket-create-findings` reads.
+4. **Next step:** branches or pull requests to review, checks waiting for a yes. To file open items as tickets, write only the ones you confirmed to `.guardrails/findings.json` as `{"findings": [...]}`, and run `ticket-create-findings` on it. Take `fingerprint` and `rule_id` (the `rule`) from `scan_comments.json`, `location` as `path:line`, `tool` as `scan_comments.py`, and use your own `severity`, `title`, `description` and `fix`.
 5. **Limits:** languages not read, comments not judged, causes you weren't sure of.
 
 ## Error recovery
@@ -164,16 +170,19 @@ This updates `.agent-checks/baseline.json`, which is meant to be committed. Wher
 | `python3` isn't found, or opens the Microsoft Store (Windows) | Use `python` or `py -3`. If neither works, ask the user to install Python 3.10 or later. Never guess the output. |
 | `no common commit with '<ref>'` | Fetch it (`git fetch origin <branch>`). In a shallow clone, run `git fetch --unshallow` first. |
 | `only read up to a syntax error` | The file doesn't parse with this Python. Run the scanner with the project's Python, or read that file yourself. |
-| `baseline changes need a full scan` | Drop `--git-diff`, `--base` and `--glob`. A partial scan would forget the files it didn't read. |
+| `comparing with git needs a git repository with at least one commit` | Scan everything: drop `--git-diff` and `--base`. |
+| `only partly read: a template literal never closes` | A JavaScript construct confused the scanner. Read that file yourself. |
+| `--write-baseline and --prune-baseline need a full scan` | Drop `--git-diff`, `--base` and `--glob`. A partial scan would forget the files it didn't read. |
 | `warning: <folder> is not the repository root` | Run the command again from the repository root. From a subfolder, accepted items show up as new. |
 | `not a valid baseline` | Fix the JSON by hand if you can: it may hold `--accept` reasons that aren't committed. Otherwise copy the broken file aside, then restore the committed one with `git checkout -- .agent-checks/baseline.json`. If it was never committed, ask the user before recreating it. |
 | Removing a suppression brings back an error nobody can fix | It is a Keep: use the narrowest suppression (one rule, one line), link the upstream issue, and propose a `keep-comment` with the reason. |
 | Tests fail after a fix | The workaround was holding something up, so the root cause was wrong. Go back to it. Never restore the comment and call it done, and never change the test to fit. |
 | A sub-task added a `keep-comment` on its own | Send it back: fix the code, or propose the pragma in the report. |
 | A sub-task reports `needs-owner` | Ask the user its question, then continue that sub-task. Let the others run on. |
-| A finished sub-task's worktree is still there | Its branch is safe. Remove the folder with `git worktree remove <path>`, or give the user that command. Never add the folder to a commit. |
+| A finished sub-task's worktree is still there | Run `git -C <path> status --short` first: anything listed is not on the branch yet, so have it committed. Then `git worktree remove <path>`, or give the user that command. Never use `--force`. Never add the folder to a commit. |
 | The small-model subagent is missing or fails, or its report names no commands | Run the lint, type and test commands yourself. For Step 2, judge the batches yourself, one at a time. |
 | A reviewer reports hundreds of `redundant` comments in old code | The scan had no `--base` or `--git-diff`. Ignore them, and don't delete any. |
 | A reviewer's `judged` count is wrong twice | Judge that batch yourself. |
 | `--write-baseline with --review would accept every comment unread` | Drop `--review`. To keep one judged comment, use `keep-comment` (Step 7). |
+| An item isn't in the sub-task's worktree | It started from another commit, often the default branch. Run `git switch -c <name> <START commit>` in the worktree. |
 | No subagent tool, or worktrees don't work here | Do the groups yourself, one branch at a time, with the same packet as your brief. |

@@ -38,12 +38,13 @@ STRINGS = {  # longest delimiter first
 SCANNERS = {lang: re.compile("|".join([
     # `://` in JSX text is a URL
     LINE.replace("//", "(?<!:)//", 1) if lang == "js" else LINE, BLOCK, f"(?P<string>{'|'.join(strings)})"]
-    + ([r"(?P<js>[`{}/])"] if lang == "js" else []))) for lang, strings in STRINGS.items()}
+    + ([r"(?P<js>[`{}()/])"] if lang == "js" else []))) for lang, strings in STRINGS.items()}
 NESTED_BLOCKS = {"rust", "swift"}
 BLOCK_EDGE = re.compile(r"/\*|\*/")
 TEMPLATE_TEXT = re.compile(r"(?:\\[\s\S]|\$(?!\{)|[^`\\$])*(`|\$\{|$)")
 REGEX_LITERAL = re.compile(r"/(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/[a-z]*")
 REGEX_AFTER = re.compile(r"(?:^|[(,=:\[!&|?{};+\-*%~^>]|\b(?:return|typeof|case|do|else|in|of|void|throw|yield|await))\s*\Z")
+CONDITION = re.compile(r"\b(?:if|while|for|with)\s*\Z")  # `if (x) /re/.test(y)`
 
 
 def block_end(text, start, nested):
@@ -59,8 +60,10 @@ def block_end(text, start, nested):
 
 
 def c_like(text, lang):
-    """(comments, code spans that are string literals)"""
+    """(comments, code spans that are string literals, error or None)"""
     comments, strings, pos = [], [], 0
+    error = None
+    parens, condition_end = [], -1  # per open paren: does it follow if/while/for; where the last such one closed
     templates = []  # open braces inside each `${ ... }` we are in
     scanner = SCANNERS[lang]
 
@@ -68,8 +71,11 @@ def c_like(text, lang):
         """Skip template-literal text; stops after the closing backtick or after `${`."""
         m = TEMPLATE_TEXT.match(text, start)
         strings.append((start, m.end()))
+        nonlocal error
         if m[1] == "${":
             templates.append(0)
+        elif not m[1]:
+            error = "only partly read: a template literal never closes"
         return m.end()
 
     while m := scanner.search(text, pos):
@@ -92,12 +98,18 @@ def c_like(text, lang):
             else:
                 templates.pop()
                 pos = template(pos)
-        elif kind == "/" and REGEX_AFTER.search(text[max(0, m.start() - 80):m.start()]):
+        elif kind == "(":
+            parens.append(bool(CONDITION.search(text[max(0, m.start() - 20):m.start()])))
+        elif kind == ")":
+            if parens and parens.pop():
+                condition_end = pos
+        elif kind == "/" and (REGEX_AFTER.search(text[max(0, m.start() - 80):m.start()])
+                              or condition_end >= 0 and not text[condition_end:m.start()].strip()):
             literal = REGEX_LITERAL.match(text, m.start())
             if literal:
                 strings.append(literal.span())
                 pos = literal.end()
-    return comments, strings
+    return comments, strings, error
 
 
 def python(text):
@@ -121,9 +133,9 @@ def comments_of(text, lang):
     if lang == "py":
         comments, error = python(text)
         return comments, "", error
-    comments, strings = c_like(text, lang)
+    comments, strings, error = c_like(text, lang)
     code, last = [], 0
     for start, end in sorted([*comments, *strings]):
         code += [text[last:start], re.sub(r"[^\n]", " ", text[start:end])]
         last = end
-    return comments, "".join(code) + text[last:], None
+    return comments, "".join(code) + text[last:], error

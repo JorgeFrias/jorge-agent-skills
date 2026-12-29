@@ -66,12 +66,13 @@ class RulesTest(RepoTest):
 
     def test_bad_rules_are_listed_one_per_line(self):
         self.rules({**RULE, "bad": ["bar()"]}, {**RULE, "id": "b", "good": ["foo()"]}, {**RULE, "id": "c", "glob": ["x"]},
-                   {**RULE, "id": "d", "pattern": "("}, {"id": "e"}, RULE, RULE, {**RULE, "id": "g", "globs": "*.ts"})
+                   {**RULE, "id": "d", "pattern": "("}, {"id": "e"}, RULE, RULE, {**RULE, "id": "g", "globs": "*.ts"},
+                   {**RULE, "id": "h", "bad": ["foo(\n)"]})
         with self.assertRaises(ScanError) as e:
             self.run_main()
         for text in ("no-foo: pattern does not catch its bad example", "b: pattern catches its good example",
                      "c: unknown key(s) glob", "d: invalid pattern", "e: missing or empty 'pattern'",
-                     "no-foo: duplicate id", "g: 'globs' must be"):
+                     "no-foo: duplicate id", "g: 'globs' must be", "h: bad and good examples must be single lines"):
             self.assertIn(text, str(e.exception))
 
     def test_missing_or_broken_rules_file(self):
@@ -119,6 +120,12 @@ class BaselineTest(RepoTest):
         with self.assertRaisesRegex(ScanError, "no current item"):
             self.run_main("--accept", "guardfpx", "--reason", "x")
         self.run_main("--accept", fp, "--reason", "vendor API")
+        self.write("b.ts", "foo()\nfoo(1)\n")
+        two = [i["fingerprint"] for i in self.items()]
+        self.run_main("--accept", two[0], "--accept", two[1], "--reason", "vendor API")
+        self.assertEqual(self.items(), [])
+        (self.root / "b.ts").unlink()
+        self.run_main("--prune-baseline")
         self.run_main("--write-baseline")
         entry = json.loads((self.root / todo_list.BASELINE).read_text(encoding="utf-8"))["entries"][0]
         self.assertEqual((entry["status"], entry["reason"]), ("won_t_fix", "vendor API"))
@@ -183,7 +190,9 @@ class SharedTest(RepoTest):
         self.write(".gitignore", "out/\n")
         self.write("out/a.ts", "")
         self.write("b c.ts", "")
-        self.assertEqual(todo_list.list_files(self.root), [".gitignore", "b c.ts"])
+        self.write("src/build/c.ts", "")  # real code, unlike an untracked build folder
+        self.write("vendor/d.ts", "")
+        self.assertEqual(todo_list.list_files(self.root), [".gitignore", "b c.ts", "src/build/c.ts"])
 
     def test_save_refuses_another_format(self):
         self.rules(RULE)

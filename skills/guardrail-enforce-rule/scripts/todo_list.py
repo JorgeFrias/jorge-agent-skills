@@ -22,6 +22,8 @@ from pathlib import Path
 
 SKIP_DIRS = {".git", "node_modules", "dist", "build", ".venv", "venv", "__pycache__", ".next", "vendor", "Pods",
              "DerivedData", ".build", "target", ".guardrails", ".agent-checks"}
+# tracked folders with these names are still copies or bundles; a tracked src/build or src/target is real code
+TRACKED_SKIP_DIRS = SKIP_DIRS - {"build", "target", ".build", "DerivedData", ".next"}
 SEVERITIES = ("critical", "high", "medium", "low")
 BASELINE = ".agent-checks/baseline.json"
 EXCERPT = 160
@@ -47,14 +49,15 @@ def git(root, *args):
 def list_files(root):
     """Sorted posix paths under root. In a git repo: tracked plus untracked, without ignored files. Symlinks are left
     out, so a CLAUDE.md linked to AGENTS.md isn't read twice."""
+    skip = TRACKED_SKIP_DIRS
     try:
         paths = set(git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard").split("\0")) - {""}
     except ScanError:
-        paths = set()
+        paths, skip = set(), SKIP_DIRS
         for folder, dirs, files in os.walk(root):
             dirs[:] = [d for d in dirs if d not in SKIP_DIRS]
             paths.update((Path(folder) / f).relative_to(root).as_posix() for f in files)
-    return sorted(p for p in paths if not SKIP_DIRS & set(p.split("/")[:-1])
+    return sorted(p for p in paths if not skip & set(p.split("/")[:-1])
                   and (root / p).is_file() and not (root / p).is_symlink())
 
 
@@ -121,6 +124,11 @@ def parse_diff(diff):
 def changed_lines(root, base=None):
     """{path: changed line numbers, or None for a whole new file}: the working tree against HEAD, or against the
     point where the branch left `base`."""
+    try:
+        git(root, "rev-parse", "--verify", "HEAD")
+    except ScanError as e:
+        raise ScanError("comparing with git needs a git repository with at least one commit. "
+                        "Drop --git-diff and --base to scan everything.") from e
     if base:
         try:
             ref = git(root, "merge-base", base, "HEAD").strip()
@@ -170,7 +178,8 @@ def load_baseline(path):
                     and isinstance(e["count"], int) and e["status"] in ("pending", "won_t_fix")):
                 raise ValueError(f"bad entry {e}")
     except (ValueError, KeyError, TypeError) as err:
-        raise ScanError(f"{path} is not a valid baseline ({type(err).__name__}: {err}). Restore it from git.") from err
+        raise ScanError(f"{path} is not a valid baseline ({type(err).__name__}: {err}). Repair it by hand first: it may hold "
+                        "reasons that are not committed.") from err
     return entries
 
 
@@ -185,17 +194,17 @@ def baseline_entry(tool, item, count, status="pending", **extra):
             "excerpt": item["excerpt"], "count": count, "status": status, **extra}
 
 
-def every_rule(rule):
+def every_entry(entry):
     return True
 
 
 def in_scope(entry, tool, covers):
-    return entry["generated_by"] == tool and covers(entry["rule"])
+    return entry["generated_by"] == tool and covers(entry)
 
 
-def updated_baseline(entries, tool, items, mode, fingerprint=None, reason=None, covers=every_rule):
+def updated_baseline(entries, tool, items, mode, fingerprint=None, reason=None, covers=every_entry):
     """write: every current item becomes accepted debt. prune: only shrink, so fixed items can't come back.
-    accept: keep one item on purpose, with a reason. Entries of other scanners, and of rules this run
+    accept: keep one item on purpose, with a reason. Entries of other scanners, and entries this run
     doesn't cover, are never touched."""
     others = [e for e in entries if not in_scope(e, tool, covers)]
     own = {e["fingerprint"]: e for e in entries if in_scope(e, tool, covers)}
@@ -294,7 +303,8 @@ def parser(doc, diff=False, globs=False):
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--write-baseline", action="store_true", help="accept every current item as existing debt")
     mode.add_argument("--prune-baseline", action="store_true", help="drop fixed items from the baseline; never adds any")
-    mode.add_argument("--accept", metavar="FINGERPRINT", help="keep one item on purpose (status won_t_fix); needs --reason")
+    mode.add_argument("--accept", metavar="FINGERPRINT", action="append",
+                      help="keep an item, and identical lines in its file, on purpose (won_t_fix); needs --reason; repeatable")
     ap.add_argument("--reason", help="why --accept keeps the item")
     if globs:
         ap.add_argument("--glob", action="append", dest="globs", help="only read files matching this glob (repeatable)")
@@ -305,8 +315,8 @@ def parser(doc, diff=False, globs=False):
     return ap
 
 
-def finish(args, tool, prefix, root, items, files_scanned, skipped, covers=every_rule):
-    """Baseline, numbering, output. `covers` says which rules this run looked for. Returns the exit code."""
+def finish(args, tool, prefix, root, items, files_scanned, skipped, covers=every_entry):
+    """Baseline, numbering, output. `covers` says which baseline entries this run looked for. Returns the exit code."""
     base_ref = getattr(args, "base", None)
     by_diff = bool(base_ref or getattr(args, "git_diff", False))
     partial = by_diff or bool(getattr(args, "globs", None))
@@ -316,11 +326,12 @@ def finish(args, tool, prefix, root, items, files_scanned, skipped, covers=every
     entries = load_baseline(path)
     mode = "write" if args.write_baseline else "prune" if args.prune_baseline else "accept" if args.accept else None
     if mode:
-        if partial:
-            raise ScanError("baseline changes need a full scan: drop --git-diff, --base and --glob")
+        if partial and mode != "accept":  # accepting adds one entry and can't forget others
+            raise ScanError("--write-baseline and --prune-baseline need a full scan: drop --git-diff, --base and --glob")
         if mode == "accept" and not (args.reason or "").strip():
             raise ScanError("--accept needs --reason: say why this item stays")
-        entries = updated_baseline(entries, tool, items, mode, args.accept, args.reason, covers)
+        for fingerprint in args.accept or [None]:
+            entries = updated_baseline(entries, tool, items, mode, fingerprint, args.reason, covers)
         write_baseline(path, entries)
         own = [e for e in entries if in_scope(e, tool, covers)]
         print(f"{args.baseline}: {len(own)} entries from {tool}, covering {sum(e['count'] for e in own)} items")
@@ -347,6 +358,10 @@ def finish(args, tool, prefix, root, items, files_scanned, skipped, covers=every
         print(f"{summary(result)} -> {saved.relative_to(root).as_posix()}")
         for name, n in Counter(i["file"] for i in result["items"]).most_common(10):
             print(f"  {n:4} {name}")
+        for s in skipped[:10]:
+            print(f"skipped: {s['what']} ({s['reason']})")
+        if len(skipped) > 10:
+            print(f"skipped: {len(skipped) - 10} more, listed in {saved.name}")
     else:
         print(render(result, args.format))
     return 1 if args.fail_on_findings and left else 0

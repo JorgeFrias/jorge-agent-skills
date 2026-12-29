@@ -14,7 +14,7 @@ One run handles one rule. Replace `<skill-dir>` with the directory containing th
 - Ask before turning on a broad rule: one that flags files the correction wasn't about.
 - Never edit the feature the user is working on. The check goes on its own branch.
 
-If you received a handoff packet, you are the sub-task: start at Step 3.
+If another agent started you with a handoff packet, you are the sub-task: start at Step 3. If the user pasted the packet into a new conversation, first create a branch (or a worktree, if the working tree has changes), then start at Step 3 and ask the user directly.
 
 ## Step 1: Write the handoff packet
 
@@ -22,6 +22,7 @@ Fill this in from the conversation. It is all the sub-task gets, so it must stan
 
 ```
 GOAL: a check that stops <anti-pattern> from coming back
+START: <the commit to branch from: the default branch, or the fix branch if the bad code is being fixed there>
 BAD: <path:line, and the snippet that was wrong>
 GOOD: <the snippet that replaced it>
 ROOT CAUSE: <why the bad version breaks, or which design rule it violates>
@@ -38,9 +39,11 @@ Check: could someone who never saw this conversation tell `BAD` from `GOOD`, and
 
 Always hand it over, even when the rule looks small: the point is that the user's conversation and working tree stay on the feature.
 
-Start one subagent with the packet and this skill's path, in its own worktree so its edits never touch the user's working tree (in Claude Code, the `Agent` tool with `isolation: "worktree"`). Tell it to follow Steps 3 and 4, commit nothing, and return the proposal (trial edits in its worktree are fine). Then go back to the user's feature.
+Start one subagent with the packet and this skill's path, in its own worktree so its edits never touch the user's working tree (in Claude Code, the `Agent` tool with `isolation: "worktree"`). Tell it to create its branch from `START`, follow Steps 3 and 4, commit nothing, and return the proposal (trial edits in its worktree are fine). Then go back to the user's feature.
 
 A subagent can't talk to the user. You carry the discussion: show its proposal, collect the answer, and send that back to the same subagent (or a new one with packet, proposal and answer) for Steps 5 to 8.
+
+If you were given a packet to hand over, use it as it is and skip Step 1.
 
 If the user would rather discuss it in a separate conversation, print the packet for them to paste there.
 
@@ -86,13 +89,27 @@ Suggest fixing all now when there are few and the fix is mechanical. Otherwise s
 
 ## Step 5: Build it
 
-**Linter, type or test:** make the smallest change to the config the repo already has. For existing violations, use the tool's own baseline if it has one: ESLint `--suppress-rule <id>`, SwiftLint `--write-baseline`, golangci-lint `new-from-merge-base`.
+**Linter, type or test:** make the smallest change to the config the repo already has.
+
+**Existing violations, if the user chose "fix all now":** fix them on this branch, in a commit before the one that adds the check, and run the tests. Leave out files the user's current feature changes: list them in the report instead, or accept them as baseline if the user agreed.
+
+**Existing violations, if the user chose a baseline:** use the tool's own, and check that a normal run reads it:
+
+| Tool | Create it | Then |
+|---|---|---|
+| `.agent-checks/` | See below | Nothing: every run reads it |
+| ESLint | `--suppress-rule <id>` | Commit `eslint-suppressions.json` |
+| SwiftLint | `--write-baseline <file>` | Commit the file, and pass `--baseline <file>` in every later run, CI too |
+| golangci-lint | `new-from-merge-base: <branch>` in its config | Nothing to commit |
+| No baseline (such as `tsc`) | | Turn the rule on for clean folders only, or fix all now. Don't add a suppression per line |
 
 **Regex rule:** copy the checker into the repo (safe to re-run; it keeps existing rules):
 
 ```bash
 python3 <skill-dir>/scripts/install_checks.py .
 ```
+
+If the repo's linter or formatter also covers `.agent-checks/*.py`, exclude that folder in its config: the files are copies, so don't reformat them.
 
 Then add the rule to `.agent-checks/rules.json`. [references/rules.starter.json](./references/rules.starter.json) has four examples to copy from; offer them, don't add them unasked.
 
@@ -109,7 +126,7 @@ Then add the rule to `.agent-checks/rules.json`. [references/rules.starter.json]
 }
 ```
 
-`bad` and `good` are required: every run checks the pattern against them first. Take them from the packet.
+`bad` and `good` are required: every run checks the pattern against them first. Take them from the packet, one line each, because files are matched line by line.
 
 **The message** is the part the next agent acts on. Say what the pattern hides and what to do instead. "Don't use X" alone invites a workaround.
 
@@ -117,15 +134,17 @@ If the user chose a baseline: `python3 .agent-checks/check_rules.py --rule <id> 
 
 ## Step 6: Prove it
 
-1. Put `BAD` into a real file the check covers, and run the check: it must **fail** with your message.
+1. Put `BAD` into a real file the check covers, and run the check exactly as CI will: it must **fail** (exit code other than 0) with your message. For a regex rule that is `python3 .agent-checks/check_rules.py --format text --fail-on-findings`; without the flag it exits 0.
 2. Replace it with `GOOD` and run again: it must **pass**.
 3. Undo the edit. Run the repository's whole lint and test command: it must pass.
 
 Don't skip this for a rule that came with a linter. A rule that is configured but not active is the most common failure.
 
-## Step 7: Make CI run it
+## Step 7: Make CI run it, and commit
 
 Check that the CI file runs the command you just proved. A linter rule usually needs nothing. For `.agent-checks/`, add the step from [references/ci.md](./references/ci.md); approving the proposal's `CI` line approves this edit. If the user didn't approve it, report that the check does not run in CI yet.
+
+Commit everything on the check's branch: the rule, the baseline, the checker files and the CI step. Then `git status --short` must be empty. Work left uncommitted in a worktree is lost with it.
 
 ## Step 8: Report
 
@@ -144,7 +163,7 @@ If the rule replaces a line in `AGENTS.md` or a similar file, leave that line in
 |---|---|
 | `--rule <id> --write-baseline` | Accepts everything that rule flags now (`pending`: debt to pay off). Without `--rule`, every rule |
 | `--prune-baseline` | Removes what has been fixed. Never adds. Run it after every fix |
-| `--accept <fingerprint> --reason "<why>"` | Keeps one item on purpose (`won_t_fix`) |
+| `--accept <fingerprint> --reason "<why>"` | Keeps an item on purpose (`won_t_fix`), with every identical line in the same file. Repeat the flag for more items |
 
 ## Error recovery
 
@@ -157,7 +176,7 @@ If the rule replaces a line in `AGENTS.md` or a similar file, leave that line in
 | `not a valid baseline` | Fix the JSON by hand if you can: it may hold `--accept` reasons that aren't committed. Otherwise copy the broken file aside, then restore the committed one with `git checkout -- .agent-checks/baseline.json`. If it was never committed, ask the user before recreating it. Don't regenerate it to get past the error: that would accept new violations. |
 | The check passes on `BAD` | The rule is not active, or its globs exclude the file. Fix it before going on. Never report an unproven check as done. |
 | The check flags correct code | Narrow the pattern or globs, or move up to layer 4. Don't accept false positives into the baseline. |
-| A finished sub-task's worktree is still there | Its branch is safe. Remove the folder with `git worktree remove <path>`, or give the user that command. Never add the folder to a commit. |
+| A finished sub-task's worktree is still there | Run `git -C <path> status --short` first: anything listed is not on the branch yet, so have it committed. Then `git worktree remove <path>`, or give the user that command. Never use `--force`. Never add the folder to a commit. |
 | No subagent tool, or worktrees don't work here | Do Steps 3 to 8 yourself on a new branch, after the current feature is committed or stashed by the user. |
 | The user doesn't answer the proposal | Change nothing. Leave the proposal in your report. |
 

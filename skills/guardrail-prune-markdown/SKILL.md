@@ -50,7 +50,7 @@ Show this, most severe first, and wait. Start from the scanner's severity; raise
 | ID | Severity | Line | Rule (short) | Bucket | Proposed action | Cluster |
 |---|---|---|---|---|---|---|
 
-Group items with the same cause into one cluster; each cluster becomes one sub-task and one pull request. Say how many sub-tasks that makes, and ask which to run, and whether they may push branches and open pull requests.
+Group items with the same cause into one cluster; each cluster becomes one sub-task and one pull request. Say how many sub-tasks that makes, and ask which to run, whether to fix existing violations or accept them as a baseline, and whether they may push branches and open pull requests.
 
 ## Step 4: Send out the sub-tasks
 
@@ -60,17 +60,20 @@ Start one subagent per approved cluster, each in its own worktree and branch (in
 
 ```
 GOAL: <what makes the line unnecessary>
+START: <the commit that was scanned. Create your branch from it: `git switch -c <name> <commit>`>
 ITEMS: <id, path:line and full text of each rule in the cluster>
-BUCKET: enforceable | drift | stale
+BUCKET: enforceable | drift
 BAD / GOOD: <a snippet that breaks the rule, one that follows it>
 ROOT CAUSE: <why the rule exists>
 STACK: <the linters, type checker, tests and CI file the repo has>
 APPROVED: <what the user agreed to, including push and pull request: yes or no>
-LIMITS: only this cluster. If the fix changes a public signature or return value, stop with needs-owner. Don't edit .agent-checks/baseline.json. Don't delete the Markdown line yet.
-RETURN: STATUS done | blocked | needs-owner; branch; commands run and their result; what is left
+LIMITS: only this cluster. If the fix changes a public signature or return value, stop with needs-owner. In .agent-checks/baseline.json, only add this rule's existing violations, and only if APPROVED says baseline. Don't delete the Markdown line yet.
+RETURN: STATUS done | proposal | blocked | needs-owner; branch; commands run and their result; what is left
 ```
 
 For **enforceable** items, tell the subagent to follow the `guardrail-enforce-rule` skill from its Step 3, with this as the packet. If that skill isn't installed, it should add the check to the repo's own linter or tests, and prove that it fails on `BAD` and passes on `GOOD`.
+
+`STATUS: proposal` means that skill needs an answer (a new dependency, a broad rule, or a choice the table didn't cover). Show it to the user, and send the answer back to the same sub-task.
 
 Sub-tasks that touch the same config file (a linter config, `.agent-checks/rules.json`) run one after another. The rest can run in parallel.
 
@@ -84,9 +87,9 @@ For each finished cluster:
 2. **The branch isn't pushed, or CI hasn't run:** leave the line, and list it as "ready to delete once CI passes".
 3. **Stale or redundant lines** have nothing to wait for. Delete them together in one branch.
 
-Then run Step 1 again. The items you handled must be gone, with no new `stale-reference`.
+Check each branch by running Step 1's command in its worktree: the lines you deleted there must be gone, with no new `stale-reference`. The user's own checkout still shows them until the branches are merged.
 
-To stop the scan from listing rules you keep, record them with the reason: `--accept <fingerprint> --reason "<why it needs judgment>"`. They go to `.agent-checks/baseline.json`, which is meant to be committed.
+To stop the scan from listing rules you keep, record them with the reason: `--accept <fingerprint> --reason "<why it needs judgment>"`, plus the same `--glob` if you used one. They go to `.agent-checks/baseline.json`. Commit it on the branch that deletes the stale lines, or on a new one.
 
 ## Step 6: Report
 
@@ -108,6 +111,7 @@ To stop the scan from listing rules you keep, record them with the reason: `--ac
 | `not a valid baseline` | Fix the JSON by hand if you can: it may hold `--accept` reasons that aren't committed. Otherwise copy the broken file aside, then restore the committed one with `git checkout -- .agent-checks/baseline.json`. If it was never committed, ask the user before recreating it. |
 | A sub-task reports `needs-owner` | Ask the user its question, then continue that sub-task. Let the others run on. |
 | A sub-task's check can't be made to fail on `BAD` | The rule isn't enforced. Keep the Markdown line and move the item to Judgment, or try another layer. |
-| A finished sub-task's worktree is still there | Its branch is safe. Remove the folder with `git worktree remove <path>`, or give the user that command. Never add the folder to a commit. |
+| A finished sub-task's worktree is still there | Run `git -C <path> status --short` first: anything listed is not on the branch yet, so have it committed. Then `git worktree remove <path>`, or give the user that command. Never use `--force`. Never add the folder to a commit. |
+| An item isn't in the sub-task's worktree | It started from another commit, often the default branch. Run `git switch -c <name> <START commit>` in the worktree. |
 | No subagent tool, or worktrees don't work here | Do the clusters yourself, one branch at a time, with the same packet as your brief. |
 | The user approves only some rows | Run only those. Leave the other lines as they are. |

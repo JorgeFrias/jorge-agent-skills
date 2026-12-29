@@ -9,7 +9,7 @@
 Reads Python, JavaScript, TypeScript, Go, Rust, Java, C# and Swift. API docs (`/** */`, `///`, Go declarations) and
 license headers don't count as long blocks; generated files are listed as skipped.
 
-`keep-comment: <reason>` in a comment leaves that comment, and a suppression on its lines, out. Without a reason of three
+`keep-comment: <reason>` leaves its comment, the comment lines right below it, and a suppression on those lines out. Without a reason of three
 words it is reported. With --git-diff or --base, new ones are listed as new-pragma; otherwise they are listed as skipped.
 
 --review writes .guardrails/review/batch-NNN.md: the comments no keyword catches, and the long blocks, each with the
@@ -46,6 +46,8 @@ GO_DECLARATION = re.compile(r"\s*(?:func|type|var|const|package)\b")
 
 PRAGMA = re.compile(r"\bkeep-comment(?::|[ \t]*$)(.*)", re.S | re.M)  # needs the colon, so prose can mention it
 MIN_REASON_WORDS = 3
+BULK = ("suppression", "justification")  # what --write-baseline accepts
+BULK_RULES = ("lint-or-type-suppression", "workaround-keyword")
 
 SUPPRESSION_FIX = "Fix the type or lint error it hides, then delete the suppression."
 WORKAROUND_FIX = "Check whether the workaround is still needed. Fix the root cause, then delete the comment."
@@ -75,7 +77,8 @@ def group(text, comments):
         line_end = text.find("\n", c.end)
         around = text[line_start:c.start] + text[c.end:line_end if line_end != -1 else len(text)]
         whole = around.strip() in ("", "{}")  # {/* a JSX comment */}
-        if whole and blocks and blocks[-1].whole_line and blocks[-1].last == first - 1:
+        opens = PRAGMA.search(MARKERS.sub("", text[c.start:c.end]))  # a pragma never covers the lines above it
+        if whole and not opens and blocks and blocks[-1].whole_line and blocks[-1].last == first - 1:
             blocks[-1].end, blocks[-1].last = c.end, last
         else:
             blocks.append(Block(c.start, c.end, first, last, whole))
@@ -104,7 +107,8 @@ def scan_text(file, text, lang, max_block, context=None):
     items, kept = [], set()  # kept: lines a valid pragma covers
     blocks = []
     for b in group(text, comments):
-        pragma = PRAGMA.search(MARKERS.sub("", text[b.start:b.end]))
+        plain = MARKERS.sub("", text[b.start:b.end])
+        pragma = PRAGMA.search(plain)
         if not pragma:
             blocks.append(b)
             continue
@@ -112,7 +116,7 @@ def scan_text(file, text, lang, max_block, context=None):
         if len(reason.split()) >= MIN_REASON_WORDS:
             kept.update(range(b.first, b.last + 1))
             items.append(make_item(TOOL, file, b.first, "new-pragma", PRAGMA_RULE, text[b.start:b.end], NEW_PRAGMA_FIX,
-                                   "low", excerpt=reason, end_line=b.last))
+                                   "low", excerpt=plain, end_line=b.last))
         else:
             items.append(make_item(TOOL, file, b.first, "pragma-without-reason", "keep-comment-reason",
                                    text[b.start:b.end], REASON_FIX, "medium", end_line=b.last))
@@ -212,10 +216,18 @@ def main(argv=None):
     by_diff = bool(args.base or args.git_diff)
     items, count, skipped = scan(root, args.globs, args.max_block, args.context if args.review else None)
     if not by_diff:  # existing pragmas were approved: count them, don't ask again
-        skipped += [{"what": f"{i['file']}:{i['line']}", "reason": f"keep-comment: {i['excerpt']}"}
+        skipped += [{"what": f"{i['file']}:{i['line']}", "reason": i["excerpt"]}
                     for i in items if i["rule"] == PRAGMA_RULE]
         items = [i for i in items if i["rule"] != PRAGMA_RULE]
-    code = finish(args, TOOL, "CMT", root, items, count, skipped, covers=lambda rule: args.review or rule != REVIEW_RULE)
+    if args.write_baseline:  # the rest needs someone to read it first
+        items = [i for i in items if i["category"] in BULK]
+    unread = {s["what"] for s in skipped}
+
+    def covers(entry):
+        return entry["file"] not in unread and (args.review or entry["rule"] != REVIEW_RULE) \
+            and (not args.write_baseline or entry["rule"] in BULK_RULES)
+
+    code = finish(args, TOOL, "CMT", root, items, count, skipped, covers=covers)
     if args.review and not (args.prune_baseline or args.accept):
         write_batches(root, by_diff)
     return code
