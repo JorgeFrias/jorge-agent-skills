@@ -100,7 +100,7 @@ Suggest fixing all now when there are few and the fix is mechanical. Otherwise s
 | `.agent-checks/` | See below | Nothing: every run reads it |
 | ESLint | `--suppress-rule <id>` | Commit `eslint-suppressions.json` |
 | SwiftLint | `--write-baseline <file>` | Commit the file, and pass `--baseline <file>` in every later run, CI too |
-| golangci-lint | `new-from-merge-base: <branch>` in its config | Nothing to commit |
+| golangci-lint | `new-from-merge-base: <branch>` in its config | Nothing to commit, but CI must fetch the full history (`fetch-depth: 0` in `actions/checkout`) |
 | No baseline (such as `tsc`) | | Turn the rule on for clean folders only, or fix all now. Don't add a suppression per line |
 
 **Regex rule:** copy the checker into the repo (safe to re-run; it keeps existing rules):
@@ -175,6 +175,7 @@ If the rule replaces a line in `AGENTS.md` or a similar file, leave that line in
 | `warning: <folder> is not the repository root` | Run the command again from the repository root. From a subfolder, accepted items show up as new. |
 | `not a valid baseline` | Fix the JSON by hand if you can: it may hold `--accept` reasons that aren't committed. Otherwise copy the broken file aside, then restore the committed one with `git checkout -- .agent-checks/baseline.json`. If it was never committed, ask the user before recreating it. Don't regenerate it to get past the error: that would accept new violations. |
 | The check passes on `BAD` | The rule is not active, or its globs exclude the file. Fix it before going on. Never report an unproven check as done. |
+| golangci-lint: `Can't process results by diff processor` | The checkout has no common commit with the base branch, so accepted violations fail too. Fetch the full history (`fetch-depth: 0`). |
 | The check flags correct code | Narrow the pattern or globs, or move up to layer 4. Don't accept false positives into the baseline. |
 | A finished sub-task's worktree is still there | Run `git -C <path> status --short` first: anything listed is not on the branch yet, so have it committed. Then `git worktree remove <path>`, or give the user that command. Never use `--force`. Never add the folder to a commit. |
 | No subagent tool, or worktrees don't work here | Do Steps 3 to 8 yourself on a new branch, after the current feature is committed or stashed by the user. |

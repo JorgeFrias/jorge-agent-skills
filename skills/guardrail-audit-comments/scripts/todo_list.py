@@ -161,7 +161,7 @@ def on_changed_line(item, changed):
     if item["file"] not in changed:
         return False
     lines = changed[item["file"]]
-    return lines is None or any(n in lines for n in range(item["line"], item["end_line"] + 1))
+    return lines is None or any(n in lines for n in range(item.get("start_line", item["line"]), item["end_line"] + 1))
 
 
 # ---------- baseline ----------
@@ -347,7 +347,7 @@ def finish(args, tool, prefix, root, items, files_scanned, skipped, covers=every
         "stale_baseline": 0 if partial else sum(in_scope(e, tool, covers) and found[e["fingerprint"]] < e["count"]
                                                 for e in entries),
         "skipped": skipped,
-        "items": [{"id": f"{prefix}-{n:03d}", **{k: v for k, v in i.items() if k != "end_line"}}
+        "items": [{"id": f"{prefix}-{n:03d}", **{k: v for k, v in i.items() if k not in ("start_line", "end_line")}}
                   for n, i in enumerate(left, start=1)]}
     if args.save:
         out = root / ".guardrails"

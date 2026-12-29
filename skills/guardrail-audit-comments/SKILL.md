@@ -28,11 +28,11 @@ It prints a summary and writes to `.guardrails/`, which ignores itself in git: t
 | `suppression` | `eslint-disable`, `@ts-ignore`, `# type: ignore`, `# noqa`, `#[allow(`, `@SuppressWarnings`, `//nolint` and similar | medium |
 | `justification` | HACK, FIXME, workaround, "for now", "unfortunately", "because of a bug" and similar | medium |
 | `unjudged-comment` | Every other comment. No keyword gives it away, so Step 2 judges it | set in Step 3 |
-| `pragma-without-reason` | `keep-comment` without a reason | medium |
+| `pragma-without-reason` | `keep-comment` without a reason of three words or more on the same line | medium |
 | `new-pragma` | `keep-comment: <reason>` on a line the branch changed. Show each one to the user | low |
 | `long-comment` | 4 or more comment lines in a row (`--max-block`). Also judged in Step 2 | low |
 
-API docs (`/** */`, `///`) and license headers are only searched for the keywords. Python docstrings are not read.
+API docs (`/** */`, `///`, and Go comments that start with the name they document) and license headers are only searched for the keywords. Python docstrings are not read.
 
 Check: the summary's `skipped` count. It includes the comments that existing `keep-comment` pragmas leave out; give their number in the report. Files with a syntax error or an unclosed template are only partly read; name them in the report.
 

@@ -103,6 +103,8 @@ def c_like(text, lang):
         elif kind == ")":
             if parens and parens.pop():
                 condition_end = pos
+        elif kind == "/" and text[pos:pos + 1] == ">" and text[max(0, m.start() - 80):m.start()].rstrip()[-1:] == "}":
+            pass  # the end of a JSX tag: `<Row item={item} />`
         elif kind == "/" and (REGEX_AFTER.search(text[max(0, m.start() - 80):m.start()])
                               or condition_end >= 0 and not text[condition_end:m.start()].strip()):
             literal = REGEX_LITERAL.match(text, m.start())

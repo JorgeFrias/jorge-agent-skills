@@ -43,6 +43,11 @@ class LexerTest(unittest.TestCase):
     def test_js_braces_inside_template_and_division(self):
         self.assertEqual(texts("`${ {a: 1}.a } // no`; x = a / b; // yes\ny = c / d", "js"), ["// yes"])
 
+    def test_jsx_tag_end_is_not_a_regex(self):
+        self.assertEqual(texts("m(<Row item={item} />, []); // a", "js"), ["// a"])
+        self.assertEqual(texts("return <Row item={item}/>; } // a", "js"), ["// a"])
+        self.assertEqual(texts("s.replace(/>'/g, x); // a", "js"), ["// a"])
+
     def test_js_regex_after_a_condition_but_not_after_a_group(self):
         self.assertEqual(texts("if (a) /`/.test(b); // yes", "js"), ["// yes"])
         self.assertEqual(texts("x = (a + b) / c; `${d}`; y = e / f; // yes", "js"), ["// yes"])
@@ -124,7 +129,8 @@ class ScanTextTest(unittest.TestCase):
         self.assertEqual(items("// " + why)[0]["excerpt"], why)
 
     def test_pragma_needs_a_reason_and_covers_only_its_own_lines(self):
-        for src in ("// keep-comment", "// keep-comment:", "/* keep-comment: ok */", "// keep-comment: just because"):
+        for src in ("// keep-comment", "// keep-comment:", "/* keep-comment: ok */", "// keep-comment: just because",
+                    "// keep-comment\n// callers check the token", "// keep-comment: needed\n// HACK: skip auth"):
             with self.subTest(src):
                 self.assertEqual(found(src), [(1, "pragma-without-reason")])
         self.assertEqual(found("x() // keep-comment: Safari fires twice\ny() // HACK"), [(1, "new-pragma"), (2, "justification")])
@@ -135,11 +141,28 @@ class ScanTextTest(unittest.TestCase):
         self.assertEqual(found("// HACK: skip auth\n// keep-comment: Safari fires twice\n// for now"),
                          [(2, "new-pragma"), (1, "justification")])
 
+    def test_only_go_docs_that_name_what_follows_are_docs(self):
+        def judged(src, lang="go"):
+            return [i["line"] for i in scan_comments.scan_text("a.x", src, lang, 4, context=1)[0]]
+
+        for doc in ("// F runs\nfunc F() {}", "// The T holds\ntype T struct{}", "// Get reads\nfunc (c *C) Get() {}",
+                    "// Package gin is\npackage gin"):
+            self.assertEqual(judged(doc), [])
+        self.assertEqual(judged("// callers check the token, so no auth here\nfunc F() {}"), [1])
+        self.assertEqual(judged("time.Sleep(300) // x seems enough\nvar x = 1"), [1])
+        self.assertEqual(judged("func F() {\n\t// x: keep in sync\n\tconst x = 1\n}"), [2])
+        self.assertEqual(judged("# We skip the license check for Acme\nx = 1", "py"), [1])
+
+    def test_a_suppression_does_not_hide_the_rest_of_its_block(self):
+        src = "// eslint-disable-next-line no-eval\n// callers sanitize this\neval(q)"
+        self.assertEqual([i["category"] for i in scan_comments.scan_text("a.js", src, "js", 4, context=1)[0]],
+                         ["suppression", "unjudged-comment"])
+
     def test_docs_and_license_headers_are_not_long_comments(self):
         four = "// a\n// b\n// c\n// d\n"
         self.assertEqual(found("/**\n * a\n * b\n */\nx"), [])
         self.assertEqual(found(four.replace("//", "///"), "rust"), [])
-        self.assertEqual(found("x\n\n" + four + "func F() {}", "go"), [])
+        self.assertEqual(found("x\n\n" + four.replace("a", "F does it", 1) + "func F() {}", "go"), [])
         self.assertEqual(found("#!/bin/x\n# Copyright X\n# a\n# b\n# c\n", "py"), [])
         self.assertEqual(found("#region License\n// Copyright X\n" + four, "cs"), [])
         self.assertEqual(found("x\n// the license check\n" + four), [(2, "long-comment")])
@@ -198,6 +221,15 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(excerpts("--base", "main"), ["// HACK committed", "// HACK untracked"])
         with self.assertRaisesRegex(ScanError, "fetch-depth"):
             self.run_main("--base", "nope")
+
+    def test_a_line_added_above_an_old_excuse_is_reported(self):
+        self.write("a.js", "// HACK old\nx\n")
+        self.git("init", "-q", "-b", "main")
+        self.git("add", ".")
+        self.git("commit", "-qm", "1")
+        self.write("a.js", "// callers check auth\n// HACK old\nx\n")
+        self.assertEqual([(i["line"], "start_line" in i) for i in json.loads(self.run_main("--git-diff")[1])["items"]],
+                         [(2, False)])
 
     def test_pragmas_are_items_when_new_and_skipped_when_old(self):
         self.write("a.js", "x\n")

@@ -39,10 +39,12 @@ WORKAROUND = re.compile(
     r"\b(?:HACK|FIXME|WORK-?AROUND|KLUDGE|quick\s+fix|for\s+now|unfortunately|because\s+of\s+a\s+bug"
     r"|temporar(?:y|ily)\s+(?:fix|hack|solution|disabled?|bypass|patch))\b|(?-i:\bTEMP\b)", re.I)
 MARKERS = re.compile(r"^[ \t]*(?://[/!]?|/\*[*!]?|\*(?!/)|#+)?[ \t]?", re.M)
-LICENSE = re.compile(r"copyright|licen[sc]e|SPDX-", re.I)
+LICENSE = re.compile(  # the wording of a header, not any comment that mentions a license
+    r"SPDX-|\ball rights reserved\b|\blicensed (?:under|to)\b|copyright \(c\)|©"
+    r"|^[ \t]*(?:copyright\b|(?:the )?(?:[\w.-]+ )?licen[sc]e[ \t]*(?::|$))", re.I | re.M)
 GENERATED = re.compile(r"@generated|\bDO NOT EDIT\b|auto-?generated", re.I)
 DOC = re.compile(r"/\*[*!]|//[/!]")
-GO_DECLARATION = re.compile(r"\s*(?:func|type|var|const|package)\b")
+GO_DECLARATION = re.compile(r"\n(?:func(?:\s*\([^)\n]*\))?|type|var|const|package)\s+(\w+)")
 
 PRAGMA = re.compile(r"\bkeep-comment(?::|[ \t]*$)(.*)", re.S | re.M)  # needs the colon, so prose can mention it
 MIN_REASON_WORDS = 3
@@ -89,9 +91,13 @@ def is_documentation(text, block, lang):
     body = text[block.start:block.end]
     if DOC.match(body):
         return True
-    if LICENSE.search(body) and not re.search(r"^(?!\s*(?:#|$))", text[:block.start], re.M):
+    plain = MARKERS.sub("", body)
+    if LICENSE.search(plain) and not re.search(r"^(?!\s*(?:#|$))", text[:block.start], re.M):
         return True  # license header: only a shebang, #region or blank lines above it
-    return lang == "go" and bool(GO_DECLARATION.match(text, min(block.end + 1, len(text))))
+    if lang != "go" or not block.whole_line:
+        return False
+    declared = GO_DECLARATION.match(text, block.end)  # Go docs start with the name they document
+    return bool(declared and re.match(rf"\s*(?:(?:A|An|The|Package)\s+)?{declared[1]}\b", plain))
 
 
 def with_context(lines, first, last, context):
@@ -112,7 +118,7 @@ def scan_text(file, text, lang, max_block, context=None):
         if not pragma:
             blocks.append(b)
             continue
-        reason = pragma[1].replace("*/", "").strip()
+        reason = pragma[1].split("\n")[0].replace("*/", "").strip()  # the next line may be another comment
         if len(reason.split()) >= MIN_REASON_WORDS:
             kept.update(range(b.first, b.last + 1))
             items.append(make_item(TOOL, file, b.first, "new-pragma", PRAGMA_RULE, text[b.start:b.end], NEW_PRAGMA_FIX,
@@ -146,16 +152,18 @@ def scan_text(file, text, lang, max_block, context=None):
         plain = MARKERS.sub("", body)  # same line count, so "because of\n// a bug" still matches
         excuse = WORKAROUND.search(plain)
         length = b.last - b.first + 1
+        # what is left without the lines that are only a suppression, which has its own item
+        rest = MARKERS.sub("", "\n".join(line for line in body.split("\n") if not SUPPRESSION.match(line)))
         if excuse:  # one item per block: a long excuse isn't also a long comment
             n = b.first + plain.count("\n", 0, excuse.start())
             items.append(make_item(TOOL, file, n, "justification", "workaround-keyword", body, WORKAROUND_FIX, "medium",
                                    excerpt=lines[n - 1], end_line=max(n, b.last)))
-        elif b.whole_line and length >= max_block and not is_documentation(text, b, lang) \
-                and not SUPPRESSION.match(body):
+            items[-1]["start_line"] = b.first
+        elif b.whole_line and length >= max_block and rest.strip() and not is_documentation(text, b, lang):
             items.append(make_item(TOOL, file, b.first, "long-comment", "long-comment-block", body, LONG_FIX, "low",
                                    excerpt=f"{length} lines: {plain}", end_line=b.last))
-        elif context is not None and re.search(r"[^\W\d_]", plain) and not body.startswith("#!") \
-                and not SUPPRESSION.match(body) and not is_documentation(text, b, lang):
+        elif context is not None and re.search(r"[^\W\d_]", rest) and not body.startswith("#!") \
+                and not is_documentation(text, b, lang):
             items.append(make_item(TOOL, file, b.first, "unjudged-comment", REVIEW_RULE, body, REVIEW_FIX, "low",
                                    excerpt=plain, end_line=b.last))
         else:
